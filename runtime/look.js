@@ -97,7 +97,10 @@
       // light: a warm low-ish sun from the back left, a sky dome, a cool fill from the front right
       const sun = (this.sun = new T.DirectionalLight('#ffeed2', 4.0))
       sun.castShadow = true
-      sun.shadow.mapSize.set(4096, 4096)
+      const shadowSize = opts.realtime ? 2048 : 4096
+      sun.shadow.mapSize.set(shadowSize, shadowSize)
+      if (opts.realtime) sun.shadow.autoUpdate = false
+      this.lastShadowTime = -Infinity
       sun.shadow.bias = -0.00025
       sun.shadow.normalBias = 0.025
       sun.shadow.radius = 2.2
@@ -108,11 +111,14 @@
       fill.position.set(60, 30, 80)
       scene.add(fill)
 
-      // post: AO, bloom, tone map, tilt shift (two passes), grade
-      const size = new T.Vector2(1, 1)
-      const rt = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, samples: opts.samples != null ? opts.samples : 4 })
-      const comp = (this.composer = new T.EffectComposer(r, rt))
-      comp.addPass(new T.RenderPass(scene, this.camera))
+      // The default view can tone-map directly to the canvas. Allocate
+      // offscreen buffers only when a screen-space effect is enabled.
+      const effectsEnabled = ['ao', 'bloom', 'tilt', 'grade'].some((effect) => opts[effect] !== false)
+      const comp = (this.composer = effectsEnabled ? new T.EffectComposer(r, new T.WebGLRenderTarget(1, 1, {
+        type: T.HalfFloatType,
+        samples: opts.samples ?? (opts.realtime ? 0 : 4),
+      })) : null)
+      if (comp) comp.addPass(new T.RenderPass(scene, this.camera))
       if (opts.ao !== false) {
         const ao = (this.ao = new T.GTAOPass(scene, this.camera, 1, 1))
         ao.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.6, thickness: 1.2, scale: 1.15, samples: 16, distanceFallOff: 1 })
@@ -120,9 +126,11 @@
         ao.blendIntensity = 1.0
         comp.addPass(ao)
       }
-      this.bloom = new T.UnrealBloomPass(size, 0.3, 0.45, 2.6)
-      if (opts.bloom !== false) comp.addPass(this.bloom)
-      comp.addPass(new T.OutputPass())
+      if (opts.bloom !== false) {
+        this.bloom = new T.UnrealBloomPass(new T.Vector2(1, 1), 0.3, 0.45, 2.6)
+        comp.addPass(this.bloom)
+      }
+      if (comp) comp.addPass(new T.OutputPass())
       this.tiltH = new T.ShaderPass(TILT)
       this.tiltV = new T.ShaderPass(TILT)
       this.tiltV.uniforms.dir.value.set(0, 1)
@@ -162,8 +170,10 @@
     setSize(w, h) {
       this.w = w; this.h = h
       this.renderer.setSize(w, h, false)
-      this.composer.setPixelRatio(this.pixelRatio)
-      this.composer.setSize(w, h)
+      if (this.composer) {
+        this.composer.setPixelRatio(this.pixelRatio)
+        this.composer.setSize(w, h)
+      }
       this.camera.aspect = w / h
       this.camera.updateProjectionMatrix()
       const W = w * this.pixelRatio, H = h * this.pixelRatio
@@ -174,7 +184,13 @@
     render(dt) {
       this.time += dt || 0
       this.grade.uniforms.time.value = this.time
-      this.composer.render(dt)
+      // Refresh moving shadows at a lower rate than the scene itself.
+      if (this.opts.realtime && this.time - this.lastShadowTime >= 0.25) {
+        this.sun.shadow.needsUpdate = true
+        this.lastShadowTime = this.time
+      }
+      if (this.composer) this.composer.render(dt)
+      else this.renderer.render(this.scene, this.camera)
     }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window)

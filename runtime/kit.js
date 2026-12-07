@@ -270,11 +270,11 @@
   K.crates = (p, x, z, nx, nz, ny, mat, s = 0.5) => {
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) for (let k = 0; k < ny; k++) K.box(p, s * 0.94, s * 0.8, s * 0.94, mat, x + (i - (nx - 1) / 2) * s, k * s * 0.8, z + (j - (nz - 1) / 2) * s, { r: 0.02 })
   }
-  K.pallet = (p, x, y, z, mat) => {
+  K.pallet = (p, x, y, z, mat, bevel = 0.03) => {
     const g = K.group(p, x, y, z)
     const w = mat || K.paint('#b9895a', 0.85)
-    for (let i = -1; i <= 1; i++) K.box(g, 1.2, 0.1, 0.1, w, 0, 0, i * 0.45)
-    for (let i = -3; i <= 3; i++) K.box(g, 0.13, 0.03, 1.0, w, i * 0.18, 0.1, 0, { r: 0.005 })
+    for (let i = -1; i <= 1; i++) K.box(g, 1.2, 0.1, 0.1, w, 0, 0, i * 0.45, { r: bevel })
+    for (let i = -3; i <= 3; i++) K.box(g, 0.13, 0.03, 1.0, w, i * 0.18, 0.1, 0, { r: Math.min(0.005, bevel) })
     return g
   }
   K.bin = (p, x, y, z, color = K.C.blue, s = 0.4) => {
@@ -463,19 +463,19 @@
     }
     return g
   }
-  K.rack = (p, x, z, w, d, levels = 4, h = 1.3, fill = 0.7, seed = 3) => {
+  K.rack = (p, x, z, w, d, levels = 4, h = 1.3, fill = 0.7, seed = 3, bevel = 0.03) => {
     const g = K.group(p, x, 0, z)
     const r = FS.rng(seed)
     const up = K.paint('#2f5e8f', 0.5), beam = K.paint('#e47d2c', 0.5)
     const nb = Math.max(1, Math.round(w / 2.7))
-    for (let i = 0; i <= nb; i++) for (const sz of [-1, 1]) K.box(g, 0.08, levels * h + 0.2, 0.08, up, -w / 2 + (w * i) / nb, 0, (sz * d) / 2)
-    for (let l = 1; l <= levels; l++) for (const sz of [-1, 1]) K.box(g, w, 0.1, 0.06, beam, 0, l * h - 0.1, (sz * d) / 2)
+    for (let i = 0; i <= nb; i++) for (const sz of [-1, 1]) K.box(g, 0.08, levels * h + 0.2, 0.08, up, -w / 2 + (w * i) / nb, 0, (sz * d) / 2, { r: bevel })
+    for (let l = 1; l <= levels; l++) for (const sz of [-1, 1]) K.box(g, w, 0.1, 0.06, beam, 0, l * h - 0.1, (sz * d) / 2, { r: bevel })
     for (let l = 0; l < levels; l++) for (let i = 0; i < nb * 2; i++) {
       if (r() > fill) continue
       const px = -w / 2 + (w / (nb * 2)) * (i + 0.5)
-      K.pallet(g, px, l * h + (l ? 0.0 : 0.02), 0)
+      K.pallet(g, px, l * h + (l ? 0.0 : 0.02), 0, undefined, bevel)
       const cols = [K.C.card, '#d7c29a', '#9fb7c9', '#c9d1b0']
-      K.box(g, 1.0, 0.5 + r() * 0.5, Math.min(d - 0.1, 0.95), K.paint(cols[Math.floor(r() * 4)], 0.85), px, l * h + 0.14, 0, { r: 0.03 })
+      K.box(g, 1.0, 0.5 + r() * 0.5, Math.min(d - 0.1, 0.95), K.paint(cols[Math.floor(r() * 4)], 0.85), px, l * h + 0.14, 0, { r: bevel })
     }
     return g
   }

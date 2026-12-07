@@ -791,6 +791,15 @@
       overlay.refit = function (apply) {
         const f = computeFraming()
         overlay.framing = f
+        // Keep the far end visible when a tall or narrow viewport fits the
+        // plant beyond the default camera range, including OrbitControls zoom.
+        if (cam && typeof cam.updateProjectionMatrix === 'function') {
+          const far = f.dist * 1.6 + Math.hypot(x1 - x0, SCENE_HEIGHT, z1 - z0)
+          if (cam.far < far) {
+            cam.far = far
+            cam.updateProjectionMatrix()
+          }
+        }
         const spec = plan && plan.spec
         if (spec) {
           spec.look = Object.assign({}, spec.look || {})

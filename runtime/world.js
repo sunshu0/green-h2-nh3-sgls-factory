@@ -478,7 +478,8 @@
       const yardM = K.paint('#7b7d7f', 0.9)
       const grassTex = K.noiseTex('#93aa6e', 26, 128, 1)
       grassTex.repeat.set(12, 12)
-      const grassM = new T.MeshStandardMaterial({ map: grassTex, roughness: 0.95 })
+      // Keep the grass depth behind the hall floor at wide camera distances.
+      const grassM = new T.MeshStandardMaterial({ map: grassTex, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 })
       const m = 18
       const bx0 = b.x0 - m, bx1 = b.x1 + m + 16, bz0 = b.z0 - m * 0.8, bz1 = b.z1 + m + 6
       const base = new T.Mesh(new T.BoxGeometry(bx1 - bx0, 1.6, bz1 - bz0), grassM)
@@ -569,16 +570,19 @@
       const r = FS.rng(77)
       const cols = [K.C.card, '#d7c29a', '#9fb7c9', '#c9d1b0', '#e2713a', '#3e6ea6']
       const C = 3.2
+      // Thin bevels on thousands of decorative rack and pallet parts are
+      // subpixel in the overview. Keep their silhouette with simple boxes.
+      const bevel = this.look.opts?.realtime ? 0 : undefined
       // racking along the back wall where it is free
-      for (let x = b.x0 + 4; x < b.x1 - 8; x += 3.0) if (free(x - 1.4, x + 1.4, b.z0 + 0.2, b.z0 + 1.6)) { K.rack(g, x, b.z0 + 0.9, 2.7, 1.1, 4, 1.35, 0.75, Math.floor(r() * 99)); occ.push([x - 1.4, x + 1.4, b.z0, b.z0 + 2.4]) }
+      for (let x = b.x0 + 4; x < b.x1 - 8; x += 3.0) if (free(x - 1.4, x + 1.4, b.z0 + 0.2, b.z0 + 1.6)) { K.rack(g, x, b.z0 + 0.9, 2.7, 1.1, 4, 1.35, 0.75, Math.floor(r() * 99), bevel); occ.push([x - 1.4, x + 1.4, b.z0, b.z0 + 2.4]) }
       for (let x = b.x0 + 3.6; x < b.x1 - 2; x += C) for (let z = b.z0 + 2.6; z < b.z1 - 4.5; z += C) {
         // keep clutter to the edges of the hall, like a real floor: storage along the walls, the middle stays clear
         const edge = Math.min(x - b.x0, b.x1 - x, z - b.z0)
         if (edge > 7.5 || !free(x - 1.3, x + 1.3, z - 1.3, z + 1.3) || r() > 0.55) continue
         const k = Math.floor(r() * 7), p = K.group(g, x + (r() - 0.5) * 0.6, 0, z + (r() - 0.5) * 0.6)
         p.rotation.y = Math.floor(r() * 4) * Math.PI / 2 + (r() - 0.5) * 0.15
-        if (k <= 2) { K.pallet(p, 0, 0, 0); K.crates(p, 0, 0, 2, 2, 1 + Math.floor(r() * 3), K.paint(cols[Math.floor(r() * 4)], 0.85), 0.52) }
-        else if (k === 3) { K.pallet(p, 0, 0, 0); K.box(p, 1.15, 1.1 + r() * 0.5, 0.95, K.glass('#f4f6f6', 0.55), 0, 0.14, 0, { r: 0.06 }); K.crates(p, 0, 0, 2, 2, 2, K.paint(K.C.card, 0.85), 0.5) }
+        if (k <= 2) { K.pallet(p, 0, 0, 0, undefined, bevel); K.crates(p, 0, 0, 2, 2, 1 + Math.floor(r() * 3), K.paint(cols[Math.floor(r() * 4)], 0.85), 0.52) }
+        else if (k === 3) { K.pallet(p, 0, 0, 0, undefined, bevel); K.box(p, 1.15, 1.1 + r() * 0.5, 0.95, K.glass('#f4f6f6', 0.55), 0, 0.14, 0, { r: 0.06 }); K.crates(p, 0, 0, 2, 2, 2, K.paint(K.C.card, 0.85), 0.5) }
         else if (k === 4) { // rolling cart with totes
           K.box(p, 1.3, 0.04, 0.7, K.metal(), 0, 0.3, 0); K.box(p, 1.3, 0.04, 0.7, K.metal(), 0, 0.9, 0)
           for (const sx of [-1, 1]) for (const sz of [-1, 1]) { K.box(p, 0.04, 1.0, 0.04, K.metal(), sx * 0.62, 0.1, sz * 0.32); K.cyl(p, 0.06, 0.04, K.paint('#222', 0.8), sx * 0.6, 0.0, sz * 0.3, { axis: 'z', seg: 10 }) }

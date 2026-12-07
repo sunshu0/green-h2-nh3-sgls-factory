@@ -6714,7 +6714,10 @@ void main() {
       // light: a warm low-ish sun from the back left, a sky dome, a cool fill from the front right
       const sun = (this.sun = new T.DirectionalLight('#ffeed2', 4.0))
       sun.castShadow = true
-      sun.shadow.mapSize.set(4096, 4096)
+      const shadowSize = opts.realtime ? 2048 : 4096
+      sun.shadow.mapSize.set(shadowSize, shadowSize)
+      if (opts.realtime) sun.shadow.autoUpdate = false
+      this.lastShadowTime = -Infinity
       sun.shadow.bias = -0.00025
       sun.shadow.normalBias = 0.025
       sun.shadow.radius = 2.2
@@ -6725,11 +6728,14 @@ void main() {
       fill.position.set(60, 30, 80)
       scene.add(fill)
 
-      // post: AO, bloom, tone map, tilt shift (two passes), grade
-      const size = new T.Vector2(1, 1)
-      const rt = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, samples: opts.samples != null ? opts.samples : 4 })
-      const comp = (this.composer = new T.EffectComposer(r, rt))
-      comp.addPass(new T.RenderPass(scene, this.camera))
+      // The default view can tone-map directly to the canvas. Allocate
+      // offscreen buffers only when a screen-space effect is enabled.
+      const effectsEnabled = ['ao', 'bloom', 'tilt', 'grade'].some((effect) => opts[effect] !== false)
+      const comp = (this.composer = effectsEnabled ? new T.EffectComposer(r, new T.WebGLRenderTarget(1, 1, {
+        type: T.HalfFloatType,
+        samples: opts.samples ?? (opts.realtime ? 0 : 4),
+      })) : null)
+      if (comp) comp.addPass(new T.RenderPass(scene, this.camera))
       if (opts.ao !== false) {
         const ao = (this.ao = new T.GTAOPass(scene, this.camera, 1, 1))
         ao.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.6, thickness: 1.2, scale: 1.15, samples: 16, distanceFallOff: 1 })
@@ -6737,9 +6743,11 @@ void main() {
         ao.blendIntensity = 1.0
         comp.addPass(ao)
       }
-      this.bloom = new T.UnrealBloomPass(size, 0.3, 0.45, 2.6)
-      if (opts.bloom !== false) comp.addPass(this.bloom)
-      comp.addPass(new T.OutputPass())
+      if (opts.bloom !== false) {
+        this.bloom = new T.UnrealBloomPass(new T.Vector2(1, 1), 0.3, 0.45, 2.6)
+        comp.addPass(this.bloom)
+      }
+      if (comp) comp.addPass(new T.OutputPass())
       this.tiltH = new T.ShaderPass(TILT)
       this.tiltV = new T.ShaderPass(TILT)
       this.tiltV.uniforms.dir.value.set(0, 1)
@@ -6779,8 +6787,10 @@ void main() {
     setSize(w, h) {
       this.w = w; this.h = h
       this.renderer.setSize(w, h, false)
-      this.composer.setPixelRatio(this.pixelRatio)
-      this.composer.setSize(w, h)
+      if (this.composer) {
+        this.composer.setPixelRatio(this.pixelRatio)
+        this.composer.setSize(w, h)
+      }
       this.camera.aspect = w / h
       this.camera.updateProjectionMatrix()
       const W = w * this.pixelRatio, H = h * this.pixelRatio
@@ -6791,7 +6801,13 @@ void main() {
     render(dt) {
       this.time += dt || 0
       this.grade.uniforms.time.value = this.time
-      this.composer.render(dt)
+      // Refresh moving shadows at a lower rate than the scene itself.
+      if (this.opts.realtime && this.time - this.lastShadowTime >= 0.25) {
+        this.sun.shadow.needsUpdate = true
+        this.lastShadowTime = this.time
+      }
+      if (this.composer) this.composer.render(dt)
+      else this.renderer.render(this.scene, this.camera)
     }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window)
@@ -7068,11 +7084,11 @@ void main() {
   K.crates = (p, x, z, nx, nz, ny, mat, s = 0.5) => {
     for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) for (let k = 0; k < ny; k++) K.box(p, s * 0.94, s * 0.8, s * 0.94, mat, x + (i - (nx - 1) / 2) * s, k * s * 0.8, z + (j - (nz - 1) / 2) * s, { r: 0.02 })
   }
-  K.pallet = (p, x, y, z, mat) => {
+  K.pallet = (p, x, y, z, mat, bevel = 0.03) => {
     const g = K.group(p, x, y, z)
     const w = mat || K.paint('#b9895a', 0.85)
-    for (let i = -1; i <= 1; i++) K.box(g, 1.2, 0.1, 0.1, w, 0, 0, i * 0.45)
-    for (let i = -3; i <= 3; i++) K.box(g, 0.13, 0.03, 1.0, w, i * 0.18, 0.1, 0, { r: 0.005 })
+    for (let i = -1; i <= 1; i++) K.box(g, 1.2, 0.1, 0.1, w, 0, 0, i * 0.45, { r: bevel })
+    for (let i = -3; i <= 3; i++) K.box(g, 0.13, 0.03, 1.0, w, i * 0.18, 0.1, 0, { r: Math.min(0.005, bevel) })
     return g
   }
   K.bin = (p, x, y, z, color = K.C.blue, s = 0.4) => {
@@ -7261,19 +7277,19 @@ void main() {
     }
     return g
   }
-  K.rack = (p, x, z, w, d, levels = 4, h = 1.3, fill = 0.7, seed = 3) => {
+  K.rack = (p, x, z, w, d, levels = 4, h = 1.3, fill = 0.7, seed = 3, bevel = 0.03) => {
     const g = K.group(p, x, 0, z)
     const r = FS.rng(seed)
     const up = K.paint('#2f5e8f', 0.5), beam = K.paint('#e47d2c', 0.5)
     const nb = Math.max(1, Math.round(w / 2.7))
-    for (let i = 0; i <= nb; i++) for (const sz of [-1, 1]) K.box(g, 0.08, levels * h + 0.2, 0.08, up, -w / 2 + (w * i) / nb, 0, (sz * d) / 2)
-    for (let l = 1; l <= levels; l++) for (const sz of [-1, 1]) K.box(g, w, 0.1, 0.06, beam, 0, l * h - 0.1, (sz * d) / 2)
+    for (let i = 0; i <= nb; i++) for (const sz of [-1, 1]) K.box(g, 0.08, levels * h + 0.2, 0.08, up, -w / 2 + (w * i) / nb, 0, (sz * d) / 2, { r: bevel })
+    for (let l = 1; l <= levels; l++) for (const sz of [-1, 1]) K.box(g, w, 0.1, 0.06, beam, 0, l * h - 0.1, (sz * d) / 2, { r: bevel })
     for (let l = 0; l < levels; l++) for (let i = 0; i < nb * 2; i++) {
       if (r() > fill) continue
       const px = -w / 2 + (w / (nb * 2)) * (i + 0.5)
-      K.pallet(g, px, l * h + (l ? 0.0 : 0.02), 0)
+      K.pallet(g, px, l * h + (l ? 0.0 : 0.02), 0, undefined, bevel)
       const cols = [K.C.card, '#d7c29a', '#9fb7c9', '#c9d1b0']
-      K.box(g, 1.0, 0.5 + r() * 0.5, Math.min(d - 0.1, 0.95), K.paint(cols[Math.floor(r() * 4)], 0.85), px, l * h + 0.14, 0, { r: 0.03 })
+      K.box(g, 1.0, 0.5 + r() * 0.5, Math.min(d - 0.1, 0.95), K.paint(cols[Math.floor(r() * 4)], 0.85), px, l * h + 0.14, 0, { r: bevel })
     }
     return g
   }
@@ -11301,7 +11317,8 @@ void main() {
       const yardM = K.paint('#7b7d7f', 0.9)
       const grassTex = K.noiseTex('#93aa6e', 26, 128, 1)
       grassTex.repeat.set(12, 12)
-      const grassM = new T.MeshStandardMaterial({ map: grassTex, roughness: 0.95 })
+      // Keep the grass depth behind the hall floor at wide camera distances.
+      const grassM = new T.MeshStandardMaterial({ map: grassTex, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 })
       const m = 18
       const bx0 = b.x0 - m, bx1 = b.x1 + m + 16, bz0 = b.z0 - m * 0.8, bz1 = b.z1 + m + 6
       const base = new T.Mesh(new T.BoxGeometry(bx1 - bx0, 1.6, bz1 - bz0), grassM)
@@ -11392,16 +11409,19 @@ void main() {
       const r = FS.rng(77)
       const cols = [K.C.card, '#d7c29a', '#9fb7c9', '#c9d1b0', '#e2713a', '#3e6ea6']
       const C = 3.2
+      // Thin bevels on thousands of decorative rack and pallet parts are
+      // subpixel in the overview. Keep their silhouette with simple boxes.
+      const bevel = this.look.opts?.realtime ? 0 : undefined
       // racking along the back wall where it is free
-      for (let x = b.x0 + 4; x < b.x1 - 8; x += 3.0) if (free(x - 1.4, x + 1.4, b.z0 + 0.2, b.z0 + 1.6)) { K.rack(g, x, b.z0 + 0.9, 2.7, 1.1, 4, 1.35, 0.75, Math.floor(r() * 99)); occ.push([x - 1.4, x + 1.4, b.z0, b.z0 + 2.4]) }
+      for (let x = b.x0 + 4; x < b.x1 - 8; x += 3.0) if (free(x - 1.4, x + 1.4, b.z0 + 0.2, b.z0 + 1.6)) { K.rack(g, x, b.z0 + 0.9, 2.7, 1.1, 4, 1.35, 0.75, Math.floor(r() * 99), bevel); occ.push([x - 1.4, x + 1.4, b.z0, b.z0 + 2.4]) }
       for (let x = b.x0 + 3.6; x < b.x1 - 2; x += C) for (let z = b.z0 + 2.6; z < b.z1 - 4.5; z += C) {
         // keep clutter to the edges of the hall, like a real floor: storage along the walls, the middle stays clear
         const edge = Math.min(x - b.x0, b.x1 - x, z - b.z0)
         if (edge > 7.5 || !free(x - 1.3, x + 1.3, z - 1.3, z + 1.3) || r() > 0.55) continue
         const k = Math.floor(r() * 7), p = K.group(g, x + (r() - 0.5) * 0.6, 0, z + (r() - 0.5) * 0.6)
         p.rotation.y = Math.floor(r() * 4) * Math.PI / 2 + (r() - 0.5) * 0.15
-        if (k <= 2) { K.pallet(p, 0, 0, 0); K.crates(p, 0, 0, 2, 2, 1 + Math.floor(r() * 3), K.paint(cols[Math.floor(r() * 4)], 0.85), 0.52) }
-        else if (k === 3) { K.pallet(p, 0, 0, 0); K.box(p, 1.15, 1.1 + r() * 0.5, 0.95, K.glass('#f4f6f6', 0.55), 0, 0.14, 0, { r: 0.06 }); K.crates(p, 0, 0, 2, 2, 2, K.paint(K.C.card, 0.85), 0.5) }
+        if (k <= 2) { K.pallet(p, 0, 0, 0, undefined, bevel); K.crates(p, 0, 0, 2, 2, 1 + Math.floor(r() * 3), K.paint(cols[Math.floor(r() * 4)], 0.85), 0.52) }
+        else if (k === 3) { K.pallet(p, 0, 0, 0, undefined, bevel); K.box(p, 1.15, 1.1 + r() * 0.5, 0.95, K.glass('#f4f6f6', 0.55), 0, 0.14, 0, { r: 0.06 }); K.crates(p, 0, 0, 2, 2, 2, K.paint(K.C.card, 0.85), 0.5) }
         else if (k === 4) { // rolling cart with totes
           K.box(p, 1.3, 0.04, 0.7, K.metal(), 0, 0.3, 0); K.box(p, 1.3, 0.04, 0.7, K.metal(), 0, 0.9, 0)
           for (const sx of [-1, 1]) for (const sz of [-1, 1]) { K.box(p, 0.04, 1.0, 0.04, K.metal(), sx * 0.62, 0.1, sz * 0.32); K.cyl(p, 0.06, 0.04, K.paint('#222', 0.8), sx * 0.6, 0.0, sz * 0.3, { axis: 'z', seg: 10 }) }
@@ -12558,6 +12578,15 @@ void main() {
       overlay.refit = function (apply) {
         const f = computeFraming()
         overlay.framing = f
+        // Keep the far end visible when a tall or narrow viewport fits the
+        // plant beyond the default camera range, including OrbitControls zoom.
+        if (cam && typeof cam.updateProjectionMatrix === 'function') {
+          const far = f.dist * 1.6 + Math.hypot(x1 - x0, SCENE_HEIGHT, z1 - z0)
+          if (cam.far < far) {
+            cam.far = far
+            cam.updateProjectionMatrix()
+          }
+        }
         const spec = plan && plan.spec
         if (spec) {
           spec.look = Object.assign({}, spec.look || {})
@@ -12833,7 +12862,8 @@ void main() {
  *
  * URL options: ?intro=1 types the prompt and assembles the factory,
  * ?speed=60, ?seed=3, ?release=takt, ?select=<station>, ?film=1 (no clock:
- * window.__film.step(dt) drives every frame), ?ui=0 hides the HUD.
+ * window.__film.step(dt) drives every frame), ?ui=0 hides the HUD,
+ * ?quality=high enables the full photographic render pipeline.
  */
 ;(function (root) {
   'use strict'
@@ -12866,8 +12896,19 @@ void main() {
     canvas.id = 'fs-canvas'
     document.body.appendChild(canvas)
     const clean = Q.get('clean') === '1'
+    const highQuality = film || Q.get('quality') === 'high'
+    const effectEnabled = (name) => Q.has(name) ? Q.get(name) !== '0' : highQuality
     const look = new FS.Look(canvas, {
-      background: clean ? '#f6f5f2' : undefined, preserve: film || Q.get('preserve') === '1', pixelRatio: Number(Q.get('pr')) || undefined, maxPixelRatio: film ? 1 : 2, ao: Q.get('ao') !== '0', bloom: Q.get('bloom') !== '0', tilt: Q.get('tilt') !== '0', grade: Q.get('grade') !== '0' })
+      background: clean ? '#f6f5f2' : undefined,
+      preserve: film || Q.get('preserve') === '1',
+      pixelRatio: Number(Q.get('pr')) || undefined,
+      maxPixelRatio: highQuality && !film ? 2 : 1,
+      realtime: !highQuality,
+      ao: effectEnabled('ao'),
+      bloom: effectEnabled('bloom'),
+      tilt: effectEnabled('tilt'),
+      grade: effectEnabled('grade'),
+    })
     look.setTilt(Object.assign({ focusY: 0.46, band: 0.075, amount: 20, tilt: -0.04 }, spec.look && spec.look.tilt || {}))
     if (clean) { look.tableColor = '#eeebe5'; look.scene.fog.near = 400; look.grade.uniforms.vig.value = 0.1; look.grade.uniforms.grain.value = 0.008 }
     const world = new FS.World(look, plan, sim)

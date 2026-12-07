@@ -4,7 +4,8 @@
  *
  * URL options: ?intro=1 types the prompt and assembles the factory,
  * ?speed=60, ?seed=3, ?release=takt, ?select=<station>, ?film=1 (no clock:
- * window.__film.step(dt) drives every frame), ?ui=0 hides the HUD.
+ * window.__film.step(dt) drives every frame), ?ui=0 hides the HUD,
+ * ?quality=high enables the full photographic render pipeline.
  */
 ;(function (root) {
   'use strict'
@@ -37,8 +38,19 @@
     canvas.id = 'fs-canvas'
     document.body.appendChild(canvas)
     const clean = Q.get('clean') === '1'
+    const highQuality = film || Q.get('quality') === 'high'
+    const effectEnabled = (name) => Q.has(name) ? Q.get(name) !== '0' : highQuality
     const look = new FS.Look(canvas, {
-      background: clean ? '#f6f5f2' : undefined, preserve: film || Q.get('preserve') === '1', pixelRatio: Number(Q.get('pr')) || undefined, maxPixelRatio: film ? 1 : 2, ao: Q.get('ao') !== '0', bloom: Q.get('bloom') !== '0', tilt: Q.get('tilt') !== '0', grade: Q.get('grade') !== '0' })
+      background: clean ? '#f6f5f2' : undefined,
+      preserve: film || Q.get('preserve') === '1',
+      pixelRatio: Number(Q.get('pr')) || undefined,
+      maxPixelRatio: highQuality && !film ? 2 : 1,
+      realtime: !highQuality,
+      ao: effectEnabled('ao'),
+      bloom: effectEnabled('bloom'),
+      tilt: effectEnabled('tilt'),
+      grade: effectEnabled('grade'),
+    })
     look.setTilt(Object.assign({ focusY: 0.46, band: 0.075, amount: 20, tilt: -0.04 }, spec.look && spec.look.tilt || {}))
     if (clean) { look.tableColor = '#eeebe5'; look.scene.fog.near = 400; look.grade.uniforms.vig.value = 0.1; look.grade.uniforms.grain.value = 0.008 }
     const world = new FS.World(look, plan, sim)
