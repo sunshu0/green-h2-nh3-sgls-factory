@@ -60,6 +60,13 @@ step('energy-bess.test.mjs 储能充放电与 SOC 状态机回归', () => {
   }
 })
 
+step('energy-dispatch.test.mjs 源-网-荷-储调度引擎回归', () => {
+  const out = run('tests/energy-dispatch.test.mjs') // 非 0 退出会直接抛错
+  if (!out.includes('pass ') || !/fail 0/.test(out)) {
+    throw new Error(`调度引擎回归未全部通过；输出：\n${out}`)
+  }
+})
+
 step('build.mjs 单文件打包', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'green-h2-nh3-'))
   const out = path.join(dir, 'verify.html')

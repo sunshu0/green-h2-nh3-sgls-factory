@@ -1,9 +1,10 @@
 /*
- * 源网荷储一体化 × 风光制氢制氨 × 对外传输 —— 能量引擎（Issue #04 / #05）
+ * 源网荷储一体化 × 风光制氢制氨 × 对外传输 —— 能量引擎（Issue #04 / #05 / #06）
  *
- * 本文件分两部分：
+ * 本文件分三部分：
  *   「风光昼夜波动出力引擎」（Issue #04，§A~§D）
  *   「电化学储能 BESS 充放电控制器与 SOC 状态机」（Issue #05，§E）
+ *   「源-网-荷-储双向互动调度引擎」（Issue #06，§F）
  * 唯一数值来源：docs/architecture.md v1.0（2026-12-07 基线冻结）。
  * 配置契约：src/spec.js 的 sglsConfig（source / grid / tokens），调用时直接传入，
  * 本文件只保留一份「未传配置时」的兜底镜像 SGLS.defaultConfig（数值与 sglsConfig
@@ -34,9 +35,12 @@
  *                            cloudy_gust / grid_limited）
  *   §D 纯函数 API            evaluateGeneration / sampleDayGeneration / profile
  *   §E BESS 充放电（#05）    createBessState / stepBess / createBessController
- *   §F 预留：Issue #6 电网/多负荷  调度优先级将读取 scenarios.gridExportLimitMW /
- *                            importLimitMW / receiverFactor（文档 §4.6 顺序不可调换），
- *                            并按 §4.6 顺序调用 §E 的 stepBess 结算充/放电。
+ *   §F 电网 / 多负荷调度（#06）
+ *                            createSglsEngine（别名 createEnergy）/
+ *                            stepEnergy / simulateDays，按文档 §4.6 的优先级
+ *                            （chem → bessCharge → parkExport → gridExport → curtail，
+ *                            缺电反向 bessDischarge → gridImport → chemDerate → alarm）
+ *                            逐步结算，每步严格满足全系统功率平衡 ≤ 1e-6 MW。
  */
 ;(function (root) {
   'use strict'
@@ -81,6 +85,28 @@
     },
     grid: { exportMaxMW: 60, importMaxMW: 50 },
     receiver: { dayMW: 30, nightMW: 18, dayHours: [6, 18], factorMin: 0.5, factorMax: 1.2 },
+    // §3 化工负荷分解（Issue #6 调度引擎读取；与 spec.sglsConfig.load 同值，
+    // 由 tests/energy-dispatch.test.mjs 逐项比对，防止两套数漂移）
+    load: {
+      chemMW: 57.99,
+      chemMWhPerDay: 1391.9,
+      mwhPerTonne: 11.6,
+      h2PerTonne: 178,
+      n2PerTonne: 822.4,
+      yieldChain: 0.99003,
+      electrolyzerUnits: 12,
+      electrolyzerUnitMW: 5,
+      electrolyzerNameplateMW: 60,
+      electrolyzerBaseMW: 46.73,
+      kwhPerKgH2: 52, // 1 kWh/kg ≡ 1 MWh/t：电解 1121.6 MWh/day ÷ 21.57 t H2/day ≈ 52
+      breakdown: [
+        { id: 'electrolyzer', mw: 46.73 },
+        { id: 'h2_storage', mw: 1.8 },
+        { id: 'asu_n2', mw: 1.87 },
+        { id: 'haber_bosch', mw: 5.3 },
+        { id: 'utilities', mw: 2.29 },
+      ],
+    },
   }
 
   /* =====================================================================
@@ -934,14 +960,1033 @@
 
 
   /* =====================================================================
-   * §F. 预留：Issue #6 电网 / 多负荷调度
-   *   文档 §4.6 的优先级（不可调换）：
-   *     chem → bessCharge → parkExport → gridExport → curtail
-   *     缺电反向：bessDischarge → gridImport → chemDerate → alarm
-   *   本文件提供的接入点：
-   *     - 场景里的 receiverFactor 与文档 §4.5 受端基线（30 MW 日 / 18 MW 夜）
-   *     - evaluateGeneration 的瞬时出力，作为调度状态机的输入
+   * §F. 源-网-荷-储 双向互动调度引擎（Issue #06）
+   *
+   * 把 §D 的瞬时出力、§E 的 BESS 状态机与「化工负荷 / 受端园区负荷 / 主网」
+   * 耦合起来，按文档 §4.6 的优先级逐步结算（顺序不可调换）：
+   *
+   *   富余时（风光 ≥ 化工）：chem → bessCharge → parkExport → gridExport → curtail
+   *   缺电时（风光 <  化工）：bessDischarge → gridImport → chemDerate → alarm
+   *
+   * 每一步严格满足汇流母线的功率平衡（所有分项 ≥ 0）：
+   *
+   *   windMW + solarMW + bessDischargeMW + gridImportMW
+   *     === chemicalLoadServedMW + externalServedMW
+   *         + bessChargeMW + gridExportMW + curtailmentMW
+   *
+   * 口径说明（与文档 §4.6 调度账同口径）：
+   *   - BESS 充/放电、下网/外送一律按「交流侧（PCS 外端口）功率」计；充放电
+   *     损耗发生在电池内部、不占母线，经 stepBess 的 lossMW 进入能量账：
+   *       gen + import = chem + outbound + curt + 电池净存 + 损耗
+   *   - externalServedMW（园区受端直供）与 gridExportMW（110 kV 出线上网）
+   *     共用同一条外送通道，合计受 maxGridExportMW 约束（Issue #6 验收口径）；
+   *     对外传输总绿电 exportedMWh = 园区直供 + 上网。
+   *   - 受端园区负荷是「目标曲线」（文档 §4.5 日 30 MW / 夜 18 MW 平滑过渡，
+   *     再乘场景 receiverFactor 与 externalLoadScale），不保证全额满足；
+   *     缺口记 externalUnservedMW，不用下网补（下网只补化工缺口）。
+   *   - 下网补不上化工缺口时记 unservedLoadMW、置 loadSheddingAlert = true，
+   *     化工供给按 chemicalLoadServedMW = chemicalLoadMW − unservedLoadMW 计账。
+   *
+   * 时间步：dtHours 由相邻两次 simSec 差值算出；首步（或 reset 后首步）取
+   * options.defaultDtHours（默认 0.25 h = 15 min，与 HUD 采样一致）。dtHours <= 0
+   * （同一时刻重绘、时间回退、非法值）只刷新瞬时视图，不累加任何积分量。
+   *
+   * 确定性：不调用 Math.random，输入只来自 (simSec, config, desSnapshot, 参数)，
+   * 同一序列重复跑结果逐位一致（文档 §8.3 不变量）。
    * ===================================================================*/
+
+  /** 调度兜底参数：与 src/spec.js 的 sglsConfig.load / receiver / grid 同值。 */
+  const DISPATCH_DEFAULTS = {
+    chemMW: 57.99,
+    chemMWhPerDay: 1391.9,
+    electrolyzerUnits: 12,
+    electrolyzerUnitMW: 5,
+    electrolyzerNameplateMW: 60,
+    electrolyzerBaseMW: 46.73,
+    kwhPerKgH2: 52, // MWh/t H2（1 kWh/kg ≡ 1 MWh/t）
+    h2PerTonneKg: 178, // kg H2 / t NH3
+    yieldChain: 0.99003, // H2 储存 × 合成 × 液氨储存
+    aux: { h2_storage: 1.8, asu_n2: 1.87, haber_bosch: 5.3, utilities: 2.29 },
+    dayMW: 30,
+    nightMW: 18,
+    dayHours: [6, 18],
+    rampHours: 1.5, // 日夜切换的余弦/平滑过渡半宽（小时）
+    historyLength: 96, // 环形历史缓冲（最近 96 点 = 24 h × 15 min）
+    defaultDtHours: 0.25,
+  }
+
+  /**
+   * 归一化：整份 spec（含 sglsConfig）→ sglsConfig；其余对象（sglsConfig / 局部配置）
+   * 原样返回，缺的分支由 cloneDispatchConfig 用兜底值补齐（未传时用 defaultConfig）。
+   */
+  function dispatchSource(config) {
+    let c = config
+    if (c && typeof c === 'object' && c.sglsConfig && typeof c.sglsConfig === 'object') c = c.sglsConfig
+    return c && typeof c === 'object' ? c : DEFAULT_CONFIG
+  }
+
+  /** 平滑阶跃：0..1，一阶连续，避免日夜切换处功率跳变。 */
+  function smoothStep01(x) {
+    if (!(x > 0)) return 0
+    if (x >= 1) return 1
+    return x * x * (3 - 2 * x)
+  }
+
+  /** 日间窗口权重：start 前后 ramp 小时平滑升、end 前后 ramp 小时平滑落。 */
+  function dayWindowWeight(hour, start, end, ramp) {
+    const r = Math.max(1e-6, num(ramp, 1))
+    const rise = smoothStep01(clamp((hour - (start - r)) / (2 * r), 0, 1))
+    const fall = 1 - smoothStep01(clamp((hour - (end - r)) / (2 * r), 0, 1))
+    return clamp(rise * fall, 0, 1)
+  }
+
+  /**
+   * 归一化调度侧配置（化工负荷分解、受端园区、H2/NH3 换算）。
+   * 只读取，不补写回调用方对象；数值缺省时回落到 DISPATCH_DEFAULTS。
+   */
+  function resolveDispatchConfig(config) {
+    const c = dispatchSource(config)
+    const D = DISPATCH_DEFAULTS
+    const load = c.load && typeof c.load === 'object' ? c.load : DEFAULT_CONFIG.load
+    const dl = DEFAULT_CONFIG.load
+    const breakdown = Array.isArray(load.breakdown) && load.breakdown.length ? load.breakdown : dl.breakdown
+    const byId = Object.create(null)
+    for (let i = 0; i < breakdown.length; i++) {
+      const b = breakdown[i]
+      if (b && typeof b.id === 'string') byId[b.id] = num(b.mw, 0)
+    }
+    const units = Math.max(1, num(load.electrolyzerUnits, D.electrolyzerUnits))
+    const unitMW = Math.max(0, num(load.electrolyzerUnitMW, D.electrolyzerUnitMW))
+    const nameplateMW = Math.max(
+      0,
+      num(load.electrolyzerNameplateMW, units * unitMW || D.electrolyzerNameplateMW),
+    )
+    const baseElecMW = Math.max(0, num(load.electrolyzerBaseMW, num(byId.electrolyzer, D.electrolyzerBaseMW)))
+    const baseUtil = nameplateMW > 0 ? clamp01(baseElecMW / nameplateMW) : 0
+    const aux = {
+      h2_storage: Math.max(0, num(byId.h2_storage, D.aux.h2_storage)),
+      asu_n2: Math.max(0, num(byId.asu_n2, D.aux.asu_n2)),
+      haber_bosch: Math.max(0, num(byId.haber_bosch, D.aux.haber_bosch)),
+      utilities: Math.max(0, num(byId.utilities, D.aux.utilities)),
+    }
+    const receiver = c.receiver && typeof c.receiver === 'object' ? c.receiver : DEFAULT_CONFIG.receiver
+    const dayHours =
+      Array.isArray(receiver.dayHours) && receiver.dayHours.length >= 2
+        ? [num(receiver.dayHours[0], D.dayHours[0]), num(receiver.dayHours[1], D.dayHours[1])]
+        : D.dayHours.slice()
+    const auxSum = aux.h2_storage + aux.asu_n2 + aux.haber_bosch + aux.utilities
+    const chemMW = Math.max(0, num(load.chemMW, baseElecMW + auxSum))
+    return {
+      chemMW,
+      chemMWhPerDay: Math.max(0, num(load.chemMWhPerDay, chemMW * 24)),
+      electrolyzer: { units, unitMW, nameplateMW, baseElecMW, baseUtil },
+      aux,
+      ratedMW: nameplateMW + auxSum,
+      h2PerTonneKg: Math.max(1, num(load.h2PerTonne, D.h2PerTonneKg)),
+      yieldChain: clamp01(num(load.yieldChain, D.yieldChain)),
+      mwhPerTonneH2: Math.max(1e-6, num(load.kwhPerKgH2, D.kwhPerKgH2)),
+      receiver: {
+        dayMW: Math.max(0, num(receiver.dayMW, D.dayMW)),
+        nightMW: Math.max(0, num(receiver.nightMW, D.nightMW)),
+        dayHours,
+        rampHours: Math.max(0.1, num(receiver.rampHours, D.rampHours)),
+        factorMin: num(receiver.factorMin, 0.5),
+        factorMax: num(receiver.factorMax, 1.2),
+      },
+    }
+  }
+
+  // DES 快照里可能出现的「繁忙率 / 利用率」字段名
+  const STATION_UTIL_KEYS = [
+    'utilization', 'util', 'busyRate', 'busyRatio', 'loadRate', 'loadFactor',
+    'utilizationPct', 'busyPct', 'busyPercent', 'activeShare', 'runningRatio',
+  ]
+
+  /** 从 DES 快照里取出某个工位：支持 {stations:{id}} / {stations:[{id}]} / {byStation:{id}} / 扁平 {id}。 */
+  function snapshotStation(snapshot, id) {
+    if (!snapshot || typeof snapshot !== 'object') return null
+    const stations = snapshot.stations
+    if (stations && typeof stations === 'object') {
+      if (Array.isArray(stations)) {
+        for (let i = 0; i < stations.length; i++) {
+          if (stations[i] && stations[i].id === id) return stations[i]
+        }
+      } else if (stations[id] !== undefined) {
+        return stations[id]
+      }
+    }
+    if (snapshot[id] !== undefined) return snapshot[id]
+    if (snapshot.byStation && typeof snapshot.byStation === 'object' && snapshot.byStation[id] !== undefined) {
+      return snapshot.byStation[id]
+    }
+    return null
+  }
+
+  /** 利用率归一：0~1 小数与 0~100 百分数都认；非法值返回 null（表示「没给」）。 */
+  function normalizeUtilValue(v) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null
+    if (v > 1 && v <= 100) return clamp01(v / 100)
+    return clamp01(v)
+  }
+
+  /** 读取某工位的繁忙率；没给返回 null（调用方据此回落到额定/基线）。 */
+  function readStationUtilization(snapshot, id) {
+    const st = snapshotStation(snapshot, id)
+    if (st == null) return null
+    if (typeof st === 'number') return normalizeUtilValue(st)
+    if (typeof st === 'string') return normalizeUtilValue(Number(st))
+    if (typeof st !== 'object') return null
+    for (let i = 0; i < STATION_UTIL_KEYS.length; i++) {
+      const k = STATION_UTIL_KEYS[i]
+      if (st[k] !== undefined) {
+        const u = normalizeUtilValue(st[k])
+        if (u != null) return u
+      }
+    }
+    // 计数型：运行台数 ÷ 总台数（如 { running: 6, servers: 12 }）
+    const servers = num(st.servers, num(st.units, num(st.machines, num(st.count, null))))
+    const busy = num(st.running, num(st.active, num(st.busy, num(st.working, null))))
+    if (servers && busy != null) return clamp01(busy / servers)
+    return null
+  }
+
+  /**
+   * 化工负荷（荷）：电解槽按 DES 快照的繁忙率调制，其余工位按刚性/半刚性叠加。
+   * 未传 desSnapshot 时等于额定稳态 57.99 MW（文档 §3.2）。
+   *
+   * @param {object} [config]        spec / sglsConfig / defaultConfig
+   * @param {object} [desSnapshot]   DES 快照（可省略）
+   * @param {object} [options]       { chemLoadScale }
+   * @returns {{chemicalLoadMW:number, electrolyzerLoadMW:number,
+   *            baseChemicalLoadMW:number, electrolyzerUtilization:number,
+   *            breakdown:object}}
+   */
+  function resolveChemicalLoad(config, desSnapshot, options) {
+    const d = resolveDispatchConfig(config)
+    const o = options || {}
+    const scale = Math.max(0, num(o.chemLoadScale, 1))
+
+    // 电解槽：电耗 ≈ 名义装机 60 MW × 繁忙率；基线繁忙率 = 46.73 / 60 = 0.7788
+    const utilRaw = readStationUtilization(desSnapshot, 'electrolyzer')
+    const util = utilRaw == null ? d.electrolyzer.baseUtil : clamp01(utilRaw)
+    const electrolyzerLoadMW = d.electrolyzer.nameplateMW * util * scale
+
+    // H2 纯化压缩：随电解氢流量走（半刚性），额定流量下 1.0，最多 120% 过载裕度
+    const flowRatio =
+      d.electrolyzer.baseUtil > 0
+        ? clamp(util / d.electrolyzer.baseUtil, 0, 1.2)
+        : clamp(util, 0, 1.2)
+    const h2StorageMW = d.aux.h2_storage * flowRatio * scale
+
+    // 合成回路 / 空分：给快照利用率就按比例，没给就保持额定（刚性）
+    const hbUtil = readStationUtilization(desSnapshot, 'haber_bosch')
+    const asuUtil = readStationUtilization(desSnapshot, 'asu_n2')
+    const haberBoschMW = d.aux.haber_bosch * (hbUtil == null ? 1 : clamp(hbUtil, 0, 1.1)) * scale
+    const asuMW = d.aux.asu_n2 * (asuUtil == null ? 1 : clamp(asuUtil, 0, 1.1)) * scale
+    const utilitiesMW = d.aux.utilities * scale
+
+    const baseChemicalLoadMW = h2StorageMW + haberBoschMW + asuMW + utilitiesMW
+    return {
+      chemicalLoadMW: electrolyzerLoadMW + baseChemicalLoadMW,
+      electrolyzerLoadMW,
+      baseChemicalLoadMW,
+      electrolyzerUtilization: util,
+      breakdown: {
+        electrolyzer: electrolyzerLoadMW,
+        h2_storage: h2StorageMW,
+        asu_n2: asuMW,
+        haber_bosch: haberBoschMW,
+        utilities: utilitiesMW,
+      },
+    }
+  }
+
+  /**
+   * 受端园区目标负荷（荷）：日间 30 MW / 夜间 18 MW，按 §4.5 平滑过渡，
+   * 再乘场景 receiverFactor 与 externalLoadScale（默认 1.0）。
+   *
+   * @param {number} hourOfDay 0~24
+   * @param {object} [config]
+   * @param {object} [options] { externalLoadScale, receiverFactor, rampHours }
+   * @returns {number} MW（目标值，不保证全额满足）
+   */
+  function receiverTargetMW(hourOfDay, config, options) {
+    const d = resolveDispatchConfig(config)
+    const o = options || {}
+    const hour = (((num(hourOfDay, 0) % 24) + 24) % 24)
+    const start = d.receiver.dayHours[0]
+    const end = d.receiver.dayHours[1]
+    const ramp = Math.max(0.1, num(o.rampHours, d.receiver.rampHours))
+    const w = dayWindowWeight(hour, start, end, ramp)
+    const base = d.receiver.nightMW + (d.receiver.dayMW - d.receiver.nightMW) * w
+    const scale = Math.max(0, num(o.externalLoadScale, 1))
+    const factor = Math.max(0, num(o.receiverFactor, 1))
+    return Math.max(0, base * scale * factor)
+  }
+
+  /** 累计量账本（公开命名，与 Issue #6 的字段要求一致）。 */
+  function zeroTotals() {
+    return {
+      totalWindMWh: 0,
+      totalSolarMWh: 0,
+      totalRenewableMWh: 0,
+      totalChemicalMWh: 0,
+      totalExternalServedMWh: 0,
+      totalExternalDemandMWh: 0,
+      exportedMWh: 0,
+      gridExportMWh: 0,
+      importedMWh: 0,
+      curtailedMWh: 0,
+      bessChargedMWh: 0,
+      bessDischargedMWh: 0,
+      bessLossMWh: 0,
+      unservedMWh: 0,
+      estimatedH2Tonnes: 0,
+      estimatedNh3ExportTonnes: 0,
+    }
+  }
+
+  /** 由累计量算实时比率指标（分母为 0 时给安全值，不出 NaN）。 */
+  function dispatchRatios(totals) {
+    const renewable = totals.totalRenewableMWh
+    const chem = totals.totalChemicalMWh
+    return {
+      greenSelfSufficiencyPct:
+        chem > 0 ? clamp((1 - totals.importedMWh / chem) * 100, 0, 100) : 100,
+      renewableUtilizationPct:
+        renewable > 0 ? clamp((1 - totals.curtailedMWh / renewable) * 100, 0, 100) : 100,
+      curtailmentPct: renewable > 0 ? clamp((totals.curtailedMWh / renewable) * 100, 0, 100) : 0,
+      externalSatisfactionPct:
+        totals.totalExternalDemandMWh > 0
+          ? clamp((totals.totalExternalServedMWh / totals.totalExternalDemandMWh) * 100, 0, 100)
+          : 100,
+    }
+  }
+
+  /**
+   * 深拷贝出引擎自用的配置（不共享调用方对象，热调参不会改到 spec）。
+   * 输入可为整份 spec（含 sglsConfig）、sglsConfig 或 defaultConfig。
+   */
+  function cloneDispatchConfig(config) {
+    const c = dispatchSource(config)
+    const root = config && typeof config === 'object' ? config : {}
+    const seed = num(c.seed, num(root.seed, DEFAULT_CONFIG.seed))
+    const daySec = num(c.tokens && c.tokens.daySec, 86400)
+    const load = Object.assign({}, DEFAULT_CONFIG.load, c.load && typeof c.load === 'object' ? c.load : {})
+    if (!Array.isArray(load.breakdown)) load.breakdown = DEFAULT_CONFIG.load.breakdown.slice()
+    return {
+      version: c.version || DEFAULT_CONFIG.version,
+      seed,
+      tokens: { daySec: daySec > 0 ? daySec : 86400 },
+      source: {
+        wind: Object.assign({}, DEFAULT_CONFIG.source.wind, c.source && c.source.wind),
+        solar: Object.assign({}, DEFAULT_CONFIG.source.solar, c.source && c.source.solar),
+      },
+      grid: Object.assign({}, DEFAULT_CONFIG.grid, c.grid),
+      bess: Object.assign(
+        {
+          capacityMWh: BESS_DEFAULTS.capacityMWh,
+          powerMW: BESS_DEFAULTS.maxChargeMW,
+          oneWayEff: BESS_DEFAULTS.chargeEfficiency,
+          socMin: BESS_DEFAULTS.socMin,
+          socMax: BESS_DEFAULTS.socMax,
+          socInit: BESS_DEFAULTS.initialSoc,
+        },
+        c.bess,
+      ),
+      receiver: Object.assign({}, DEFAULT_CONFIG.receiver, c.receiver),
+      load,
+    }
+  }
+
+  /** 只挑有限数字合并进目标对象（防止把 undefined / 对象 / NaN 写进配置）。 */
+  function mergeNumericBranch(target, src) {
+    if (!src || typeof src !== 'object') return
+    for (const k in src) {
+      if (!Object.prototype.hasOwnProperty.call(src, k)) continue
+      const v = src[k]
+      if (typeof v === 'number' && Number.isFinite(v)) target[k] = v
+    }
+  }
+
+  /**
+   * 创建调度引擎。
+   *
+   * @param {object} [config]  spec / sglsConfig / defaultConfig
+   * @param {object} [options] {
+   *   scenario: 'normal'|'clear_windy'|'calm_night'|'cloudy_gust'|'grid_limited',
+   *   defaultDtHours: 首步步长（默认 0.25 h）,
+   *   historyLength: 环形历史长度（默认 96）,
+   *   dtHours: defaultDtHours 的别名
+   * }
+   * @returns {{
+   *   step(simSec:number, desSnapshot?:object, options?:object): object,
+   *   getSnapshot(): object, getSummary(): object, getHistory(): object[],
+   *   setScenario(name:string): string, setParam(key:string, val:number|null): object,
+   *   updateConfig(partial:object): object, reset(config?:object): object,
+   *   getConfig(): object, getParameters(): object, getScenario(): string
+   * }}
+   */
+  function createSglsEngine(config, options) {
+    const o = options || {}
+    let cfg = cloneDispatchConfig(config)
+    let scenarioId =
+      typeof o.scenario === 'string' && SCENARIOS[o.scenario] ? o.scenario : 'normal'
+    const historyLength = Math.round(clamp(num(o.historyLength, DISPATCH_DEFAULTS.historyLength), 8, 4096))
+    const defaultDtHours = Math.max(
+      0,
+      num(o.defaultDtHours, num(o.dtHours, DISPATCH_DEFAULTS.defaultDtHours)),
+    )
+
+    // 热调参覆盖（null 表示「不额外限制」；与配置/cap 取 min，物理通道只降不升）
+    const overrides = {
+      maxGridExportMW: null,
+      maxGridImportMW: null,
+      externalLoadScale: 1,
+      receiverFactor: null,
+      chemLoadScale: 1,
+    }
+
+    let bessState = createBessState(cfg)
+    let totals = zeroTotals()
+    let lastSimSec = null
+    let lastSnapshot = null
+    let steps = 0
+    let integratedHours = 0
+    let history = []
+
+    /** 当前场景的完整参数（receiverFactor 可被热调参覆盖）。 */
+    function scenarioObject() {
+      const sc = resolveScenario({ scenario: scenarioId })
+      if (overrides.receiverFactor != null) sc.receiverFactor = Math.max(0, overrides.receiverFactor)
+      return sc
+    }
+
+    /** 本步的通道上限：配置 ⊕ 场景预设 ⊕ 热调参（逐项取 min，物理线路只降不升）。 */
+    function resolveCaps(sc) {
+      const exportBase = Math.max(0, num(cfg.grid.exportMaxMW, DEFAULT_CONFIG.grid.exportMaxMW))
+      const exportScenario = Math.max(0, num(sc.gridExportLimitMW, exportBase))
+      const exportOverride =
+        overrides.maxGridExportMW == null ? Infinity : Math.max(0, overrides.maxGridExportMW)
+      const importBase = Math.max(0, num(cfg.grid.importMaxMW, DEFAULT_CONFIG.grid.importMaxMW))
+      const importScenario = Math.max(0, num(sc.importLimitMW, importBase))
+      const importOverride =
+        overrides.maxGridImportMW == null ? Infinity : Math.max(0, overrides.maxGridImportMW)
+      return {
+        maxOutboundMW: Math.max(0, Math.min(exportBase, exportScenario, exportOverride)),
+        maxImportMW: Math.max(0, Math.min(importBase, importScenario, importOverride)),
+      }
+    }
+
+    function zeroSnapshot() {
+      const ratios = dispatchRatios(totals)
+      return Object.assign(
+        {
+          simSec: lastSimSec == null ? 0 : lastSimSec,
+          step: steps,
+          hourOfDay: 0,
+          dayIndex: 0,
+          dtHours: 0,
+          scenario: scenarioId,
+          scenarioName: (SCENARIOS[scenarioId] || SCENARIOS.normal).name,
+          windMW: 0,
+          solarMW: 0,
+          totalRenewableMW: 0,
+          windSpeedMs: 0,
+          irradianceRatio: 0,
+          cloudFactor: 1,
+          chemicalLoadMW: 0,
+          electrolyzerLoadMW: 0,
+          baseChemicalLoadMW: 0,
+          electrolyzerUtilization: 0,
+          chemicalLoadServedMW: 0,
+          chemicalUnservedMW: 0,
+          externalLoadMW: 0,
+          externalServedMW: 0,
+          externalUnservedMW: 0,
+          totalOutboundPowerMW: 0,
+          gridExportMW: 0,
+          maxGridExportMW: 0,
+          bessChargeMW: 0,
+          bessDischargeMW: 0,
+          bessLossMW: 0,
+          batteryMW: 0,
+          soc: bessState.soc,
+          socPct: bessState.soc * 100,
+          storedMWh: bessState.storedMWh,
+          bessState: bessState.state,
+          gridImportMW: 0,
+          maxGridImportMW: 0,
+          curtailmentMW: 0,
+          unservedLoadMW: 0,
+          loadSheddingAlert: false,
+          balanceErrorMW: 0,
+        },
+        totals,
+        ratios,
+      )
+    }
+
+    /**
+     * 推进一步调度。返回本步的快照副本。
+     * 同一 simSec 重复调用（或时间回退）时 dtHours = 0，只刷新视图不重复积分。
+     */
+    function step(simSecArg, desSnapshot, stepOptions) {
+      const so = stepOptions && typeof stepOptions === 'object' ? stepOptions : {}
+      const prevSimSec = lastSimSec
+      const simSec = num(simSecArg, prevSimSec == null ? 0 : prevSimSec)
+      const dtRaw =
+        prevSimSec == null ? num(so.dtHours, defaultDtHours) : (simSec - prevSimSec) / 3600
+      const dt = dtRaw > 0 && Number.isFinite(dtRaw) ? dtRaw : 0
+      const integrating = dt > 0
+      // 时间只能前进；回退的一次调用当重绘处理，且不把游标退回去
+      if (prevSimSec == null || simSec >= prevSimSec) lastSimSec = simSec
+
+      const sc = scenarioObject()
+      const caps = resolveCaps(sc)
+
+      // ---- 源 ----
+      const gen = evaluateGeneration(simSec, cfg, { scenario: sc })
+      const windMW = gen.windMW
+      const solarMW = gen.solarMW
+      const genMW = gen.totalRenewableMW
+
+      // ---- 荷 ----
+      const chem = resolveChemicalLoad(cfg, desSnapshot, { chemLoadScale: overrides.chemLoadScale })
+      const externalTarget = receiverTargetMW(gen.hourOfDay, cfg, {
+        externalLoadScale: overrides.externalLoadScale,
+        receiverFactor: sc.receiverFactor,
+        rampHours: cfg.receiver && cfg.receiver.rampHours,
+      })
+
+      // ---- 储 / 网 耦合结算（文档 §4.6 优先级）----
+      let chargeMW = 0
+      let dischargeMW = 0
+      let importMW = 0
+      let externalServedMW = 0
+      let gridExportMW = 0
+      let curtailmentMW = 0
+      let chemicalLoadServedMW = chem.chemicalLoadMW
+      let unservedLoadMW = 0
+      let bessOut
+
+      if (genMW >= chem.chemicalLoadMW) {
+        // 富余：化工 → 充电 → 园区直供 → 上网 → 弃电
+        const netAfterChem = genMW - chem.chemicalLoadMW
+        bessOut = stepBess(bessState, netAfterChem, dt, cfg)
+        chargeMW = bessOut.chargeMW
+
+        let surplusMW = Math.max(0, bessOut.surplusMW)
+        externalServedMW = Math.min(Math.max(0, externalTarget), surplusMW, caps.maxOutboundMW)
+        surplusMW -= externalServedMW
+        gridExportMW = Math.min(surplusMW, Math.max(0, caps.maxOutboundMW - externalServedMW))
+        surplusMW -= gridExportMW
+        curtailmentMW = Math.max(0, surplusMW)
+      } else {
+        // 缺电：放电 → 下网 → 化工降负荷（报警）
+        const needMW = chem.chemicalLoadMW - genMW
+        bessOut = stepBess(bessState, -needMW, dt, cfg)
+        dischargeMW = bessOut.dischargeMW
+
+        let restMW = Math.max(0, bessOut.deficitMW)
+        importMW = Math.min(restMW, caps.maxImportMW)
+        restMW -= importMW
+        unservedLoadMW = Math.max(0, restMW)
+        chemicalLoadServedMW = Math.max(0, chem.chemicalLoadMW - unservedLoadMW)
+      }
+      bessState = bessOut.state
+
+      // 全系统功率平衡（母线口径；BESS 内部损耗不进母线）
+      const lhsMW = windMW + solarMW + dischargeMW + importMW
+      const rhsMW = chemicalLoadServedMW + externalServedMW + chargeMW + gridExportMW + curtailmentMW
+      const balanceErrorMW = lhsMW - rhsMW
+
+      // ---- 累计积分（dt = 0 时全部为 0，天然不产生副作用）----
+      const dispatchCfg = resolveDispatchConfig(cfg)
+      const servedRatio = chem.chemicalLoadMW > 0 ? chemicalLoadServedMW / chem.chemicalLoadMW : 0
+      const elecServedMWh = chem.electrolyzerLoadMW * servedRatio * dt
+      const h2IncTonnes = elecServedMWh / dispatchCfg.mwhPerTonneH2
+      if (integrating) {
+        totals.totalWindMWh += windMW * dt
+        totals.totalSolarMWh += solarMW * dt
+        totals.totalRenewableMWh += genMW * dt
+        totals.totalChemicalMWh += chemicalLoadServedMW * dt
+        totals.totalExternalDemandMWh += externalTarget * dt
+        totals.totalExternalServedMWh += externalServedMW * dt
+        totals.gridExportMWh += gridExportMW * dt
+        totals.exportedMWh += (externalServedMW + gridExportMW) * dt
+        totals.importedMWh += importMW * dt
+        totals.curtailedMWh += curtailmentMW * dt
+        totals.bessChargedMWh += chargeMW * dt
+        totals.bessDischargedMWh += dischargeMW * dt
+        totals.bessLossMWh += bessOut.lossMW * dt
+        totals.unservedMWh += unservedLoadMW * dt
+        totals.estimatedH2Tonnes += h2IncTonnes
+        totals.estimatedNh3ExportTonnes +=
+          (h2IncTonnes / (dispatchCfg.h2PerTonneKg / 1000)) * dispatchCfg.yieldChain
+        steps += 1
+        integratedHours += dt
+      }
+
+      const ratios = dispatchRatios(totals)
+      const snap = Object.assign(
+        {
+          simSec,
+          step: steps,
+          hourOfDay: gen.hourOfDay,
+          dayIndex: gen.dayIndex,
+          dtHours: dt,
+          scenario: sc.id,
+          scenarioName: sc.name,
+          windMW,
+          solarMW,
+          totalRenewableMW: genMW,
+          windSpeedMs: gen.windSpeedMs,
+          irradianceRatio: gen.irradianceRatio,
+          cloudFactor: gen.cloudFactor,
+          chemicalLoadMW: chem.chemicalLoadMW,
+          electrolyzerLoadMW: chem.electrolyzerLoadMW,
+          baseChemicalLoadMW: chem.baseChemicalLoadMW,
+          electrolyzerUtilization: chem.electrolyzerUtilization,
+          chemicalLoadServedMW,
+          chemicalUnservedMW: unservedLoadMW,
+          externalLoadMW: externalTarget,
+          externalServedMW,
+          externalUnservedMW: Math.max(0, externalTarget - externalServedMW),
+          totalOutboundPowerMW: externalServedMW + gridExportMW,
+          gridExportMW,
+          maxGridExportMW: caps.maxOutboundMW,
+          bessChargeMW: chargeMW,
+          bessDischargeMW: dischargeMW,
+          bessLossMW: bessOut.lossMW,
+          batteryMW: chargeMW - dischargeMW,
+          soc: bessState.soc,
+          socPct: bessState.soc * 100,
+          storedMWh: bessState.storedMWh,
+          bessState: bessState.state,
+          gridImportMW: importMW,
+          maxGridImportMW: caps.maxImportMW,
+          curtailmentMW,
+          unservedLoadMW,
+          loadSheddingAlert: unservedLoadMW > 1e-9,
+          balanceErrorMW,
+        },
+        totals,
+        ratios,
+      )
+      lastSnapshot = snap
+
+      // 环形历史缓冲（供 HUD 实时曲线；只记积分步，重绘不产生重复点）
+      if (integrating) {
+        history.push({
+          simSec,
+          hourOfDay: snap.hourOfDay,
+          dtHours: dt,
+          windMW,
+          solarMW,
+          totalRenewableMW: genMW,
+          chemicalLoadMW: snap.chemicalLoadMW,
+          chemicalLoadServedMW,
+          externalLoadMW: externalTarget,
+          externalServedMW,
+          gridExportMW,
+          bessChargeMW: chargeMW,
+          bessDischargeMW: dischargeMW,
+          gridImportMW: importMW,
+          curtailmentMW,
+          soc: snap.soc,
+          socPct: snap.socPct,
+        })
+        if (history.length > historyLength) history.splice(0, history.length - historyLength)
+      }
+
+      return Object.assign({}, snap)
+    }
+
+    function getSnapshot() {
+      return lastSnapshot ? Object.assign({}, lastSnapshot) : zeroSnapshot()
+    }
+
+    function getSummary() {
+      const ratios = dispatchRatios(totals)
+      return Object.assign(
+        {
+          scenario: scenarioId,
+          simSec: lastSimSec == null ? 0 : lastSimSec,
+          steps,
+          hoursSimulated: integratedHours,
+          soc: bessState.soc,
+          socPct: bessState.soc * 100,
+          storedMWh: bessState.storedMWh,
+          bessState: bessState.state,
+          equivalentFullCycles: bessState.equivalentFullCycles,
+          loadSheddingAlert: lastSnapshot ? lastSnapshot.loadSheddingAlert : false,
+        },
+        totals,
+        ratios,
+      )
+    }
+
+    function getHistory() {
+      return history.map((p) => Object.assign({}, p))
+    }
+
+    function getParameters() {
+      const sc = scenarioObject()
+      const caps = resolveCaps(sc)
+      const bessCfg = resolveBessConfig(cfg)
+      return {
+        scenario: scenarioId,
+        windInstalledMW: num(cfg.source.wind.installedMW, 0),
+        solarInstalledMW: num(cfg.source.solar.pvACMW, 0),
+        solarPeakMW: num(cfg.source.solar.peakACMW, 0),
+        bessCapacityMWh: bessCfg.capacityMWh,
+        bessChargeMaxMW: bessCfg.maxChargeMW,
+        bessDischargeMaxMW: bessCfg.maxDischargeMW,
+        bessSocMin: bessCfg.socMin,
+        bessSocMax: bessCfg.socMax,
+        maxGridExportMW: caps.maxOutboundMW,
+        maxGridImportMW: caps.maxImportMW,
+        externalLoadScale: overrides.externalLoadScale,
+        externalDayMW: num(cfg.receiver.dayMW, DISPATCH_DEFAULTS.dayMW),
+        externalNightMW: num(cfg.receiver.nightMW, DISPATCH_DEFAULTS.nightMW),
+        receiverFactor: sc.receiverFactor,
+        chemLoadScale: overrides.chemLoadScale,
+      }
+    }
+
+    /** 场景切换（不重置累计量；要清零请再调 reset）。返回当前场景 id。 */
+    function setScenario(name) {
+      if (typeof name === 'string' && SCENARIOS[name]) scenarioId = name
+      return scenarioId
+    }
+
+    function getScenario() {
+      return scenarioId
+    }
+
+    const FLAT_PARAM_KEYS = [
+      'windInstalledMW', 'solarInstalledMW', 'solarPeakMW',
+      'bessCapacityMWh', 'bessPowerMW', 'bessChargeMW', 'bessDischargeMW', 'bessSocMin', 'bessSocMax',
+      'maxGridExportMW', 'maxGridImportMW',
+      'externalLoadScale', 'externalDayMW', 'externalNightMW', 'receiverFactor', 'chemLoadScale',
+    ]
+
+    /**
+     * 热调参（HUD 滑杆 / Issue #13/#14 直接调）。
+     * 支持键：windInstalledMW、solarInstalledMW、solarPeakMW、bessCapacityMWh、
+     * bessPowerMW（同时设充/放）、bessChargeMW、bessDischargeMW、bessSocMin、bessSocMax、
+     * maxGridExportMW、maxGridImportMW、externalLoadScale、externalDayMW、externalNightMW、
+     * receiverFactor、chemLoadScale。未知键或非法值忽略。
+     * @returns {object} 生效后的参数副本（getParameters()）
+     */
+    function setParam(key, val) {
+      const v = typeof val === 'number' && Number.isFinite(val) ? val : null
+      const nullable = key === 'maxGridExportMW' || key === 'maxGridImportMW' || key === 'receiverFactor'
+      if (v == null && !nullable) return getParameters()
+      switch (key) {
+        case 'windInstalledMW':
+          cfg.source.wind.installedMW = Math.max(0, v)
+          break
+        case 'solarInstalledMW': {
+          const s = cfg.source.solar
+          const oldCap = num(s.pvACMW, 0)
+          const ratio = oldCap > 0 ? num(s.peakACMW, 0) / oldCap : 42.3 / 66.7
+          s.pvACMW = Math.max(0, v)
+          s.peakACMW = s.pvACMW * (ratio > 0 ? ratio : 42.3 / 66.7)
+          break
+        }
+        case 'solarPeakMW':
+          cfg.source.solar.peakACMW = Math.max(0, v)
+          break
+        case 'bessCapacityMWh':
+          cfg.bess.capacityMWh = Math.max(0, v)
+          cfg.bess.capacity = Math.max(0, v)
+          break
+        case 'bessPowerMW': {
+          const p = Math.max(0, v)
+          cfg.bess.powerMW = p
+          cfg.bess.maxChargeMW = p
+          cfg.bess.maxDischargeMW = p
+          break
+        }
+        case 'bessChargeMW':
+          cfg.bess.maxChargeMW = Math.max(0, v)
+          break
+        case 'bessDischargeMW':
+          cfg.bess.maxDischargeMW = Math.max(0, v)
+          break
+        case 'bessSocMin':
+          cfg.bess.socMin = clamp(normSoc(v, BESS_DEFAULTS.socMin), 0, 1)
+          break
+        case 'bessSocMax':
+          cfg.bess.socMax = clamp(normSoc(v, BESS_DEFAULTS.socMax), 0, 1)
+          break
+        case 'maxGridExportMW':
+          overrides.maxGridExportMW = v == null ? null : Math.max(0, v)
+          break
+        case 'maxGridImportMW':
+          overrides.maxGridImportMW = v == null ? null : Math.max(0, v)
+          break
+        case 'externalLoadScale':
+          overrides.externalLoadScale = Math.max(0, v)
+          break
+        case 'externalDayMW':
+          cfg.receiver.dayMW = Math.max(0, v)
+          break
+        case 'externalNightMW':
+          cfg.receiver.nightMW = Math.max(0, v)
+          break
+        case 'receiverFactor':
+          overrides.receiverFactor = v == null ? null : Math.max(0, v)
+          break
+        case 'chemLoadScale':
+          overrides.chemLoadScale = Math.max(0, v)
+          break
+        default:
+          return getParameters()
+      }
+      // 容量/区间调整后把 SOC 夹回新包线（SOC 不越界）
+      bessState = normalizeBessState(bessState, resolveBessConfig(cfg))
+      return getParameters()
+    }
+
+    /**
+     * 整块热更新：接受 { scenario } 与 sglsConfig 形状的分支
+     * （source.wind / source.solar / grid / bess / receiver / export / load / tokens / seed），
+     * 另接受 setParam 的扁平键。只合并有限数字，其余原样保留。
+     */
+    function updateConfig(partial) {
+      if (!partial || typeof partial !== 'object') return getParameters()
+      if (typeof partial.scenario === 'string' && SCENARIOS[partial.scenario]) {
+        scenarioId = partial.scenario
+      }
+      if (partial.source) {
+        if (partial.source.wind) mergeNumericBranch(cfg.source.wind, partial.source.wind)
+        if (partial.source.solar) mergeNumericBranch(cfg.source.solar, partial.source.solar)
+      }
+      if (partial.grid) mergeNumericBranch(cfg.grid, partial.grid)
+      if (partial.receiver) mergeNumericBranch(cfg.receiver, partial.receiver)
+      if (partial.export && typeof partial.export === 'object') {
+        // 兼容 sglsConfig.export 的通道字段（gridExportMaxMW 直接约束外送通道）
+        if (typeof partial.export.gridExportMaxMW === 'number' && Number.isFinite(partial.export.gridExportMaxMW)) {
+          cfg.grid.exportMaxMW = Math.max(0, partial.export.gridExportMaxMW)
+        }
+      }
+      if (partial.bess) mergeNumericBranch(cfg.bess, partial.bess)
+      if (partial.load) mergeNumericBranch(cfg.load, partial.load)
+      if (partial.tokens && typeof partial.tokens.daySec === 'number' && partial.tokens.daySec > 0) {
+        cfg.tokens.daySec = partial.tokens.daySec
+      }
+      if (typeof partial.seed === 'number' && Number.isFinite(partial.seed)) cfg.seed = partial.seed
+      for (let i = 0; i < FLAT_PARAM_KEYS.length; i++) {
+        const k = FLAT_PARAM_KEYS[i]
+        if (partial[k] !== undefined) setParam(k, partial[k])
+      }
+      bessState = normalizeBessState(bessState, resolveBessConfig(cfg))
+      return getParameters()
+    }
+
+    /** 清空累计量与历史、BESS 回到初始 SOC、时间游标归零；场景与热调参保留。 */
+    function reset(nextConfig) {
+      if (nextConfig !== undefined) cfg = cloneDispatchConfig(nextConfig)
+      bessState = createBessState(cfg)
+      totals = zeroTotals()
+      lastSimSec = null
+      lastSnapshot = null
+      steps = 0
+      integratedHours = 0
+      history = []
+      return getSnapshot()
+    }
+
+    /** 引擎内部配置的深拷贝（调试 / HUD 展示用）。 */
+    function getConfig() {
+      return JSON.parse(JSON.stringify(cfg))
+    }
+
+    return {
+      step,
+      getSnapshot,
+      getSummary,
+      getHistory,
+      getScenario,
+      setScenario,
+      setParam,
+      updateConfig,
+      reset,
+      getConfig,
+      getParameters,
+    }
+  }
+
+  /** 文档 §8.3 契约别名：createEnergy(config) ≡ createSglsEngine(config)。 */
+  const createEnergy = createSglsEngine
+
+  /** 文档 §8.3 契约别名：stepEnergy(engine, simSec, desSnapshot) ≡ engine.step(...)。 */
+  function stepEnergy(engine, simSec, desSnapshot) {
+    if (!engine || typeof engine.step !== 'function') {
+      throw new TypeError('stepEnergy 需要 createEnergy() / createSglsEngine() 返回的引擎对象')
+    }
+    return engine.step(simSec, desSnapshot)
+  }
+
+  /**
+   * 纯函数多日仿真（测试 / 命令行报表 / HUD 预演都用它）：
+   * 按 stepsPerDay（默认 96 = 15 min）中点采样逐步推进，返回逐日汇总与 24h 平均曲线。
+   *
+   * @param {number} days
+   * @param {object} [config]
+   * @param {object} [options] { scenario, stepsPerDay, desSnapshot(对象或函数),
+   *                             historyLength }
+   * @returns {{
+   *   days:number, stepsPerDay:number, stepSec:number, steps:number, scenario:string,
+   *   daily:object[], totals:object, summary:object, curve24h:object,
+   *   history:object[], engine:object
+   * }}
+   */
+  function simulateDays(days, config, options) {
+    const o = options || {}
+    const nDays = Math.max(0, Math.round(num(days, 1)))
+    const stepsPerDay = Math.round(clamp(num(o.stepsPerDay, 96), 4, 288))
+    const stepSec = 86400 / stepsPerDay
+    const scenario = typeof o.scenario === 'string' && SCENARIOS[o.scenario] ? o.scenario : 'normal'
+    const engine = createSglsEngine(config, {
+      scenario,
+      defaultDtHours: stepSec / 3600,
+      historyLength: num(o.historyLength, Math.max(DISPATCH_DEFAULTS.historyLength, stepsPerDay)),
+    })
+
+    const snapshotFn = typeof o.desSnapshot === 'function' ? o.desSnapshot : null
+    const staticSnapshot = o.desSnapshot && typeof o.desSnapshot === 'object' ? o.desSnapshot : null
+    const snapshotFor = (simSec) => (snapshotFn ? snapshotFn(simSec) : staticSnapshot)
+
+    const curveKeys = [
+      'windMW', 'solarMW', 'renewableMW', 'chemicalLoadMW', 'externalLoadMW',
+      'externalServedMW', 'gridExportMW', 'bessChargeMW', 'bessDischargeMW',
+      'gridImportMW', 'curtailmentMW', 'soc',
+    ]
+    const curve = { hours: [] }
+    for (let i = 0; i < curveKeys.length; i++) {
+      curve[curveKeys[i]] = new Array(stepsPerDay).fill(0)
+    }
+    for (let i = 0; i < stepsPerDay; i++) curve.hours.push(((i + 0.5) * 24) / stepsPerDay)
+
+    const daily = []
+    for (let d = 0; d < nDays; d++) {
+      const before = engine.getSummary()
+      let peakRenewableMW = 0
+      let peakGridExportMW = 0
+      let peakImportMW = 0
+      let peakCurtailmentMW = 0
+      let minSoc = 1
+      let maxSoc = 0
+      let endSoc = before.soc
+      for (let i = 0; i < stepsPerDay; i++) {
+        const simSec = (d + (i + 0.5) / stepsPerDay) * 86400
+        const s = engine.step(simSec, snapshotFor(simSec))
+        endSoc = s.soc
+        if (s.totalRenewableMW > peakRenewableMW) peakRenewableMW = s.totalRenewableMW
+        if (s.gridExportMW > peakGridExportMW) peakGridExportMW = s.gridExportMW
+        if (s.gridImportMW > peakImportMW) peakImportMW = s.gridImportMW
+        if (s.curtailmentMW > peakCurtailmentMW) peakCurtailmentMW = s.curtailmentMW
+        if (s.soc < minSoc) minSoc = s.soc
+        if (s.soc > maxSoc) maxSoc = s.soc
+
+        curve.windMW[i] += s.windMW
+        curve.solarMW[i] += s.solarMW
+        curve.renewableMW[i] += s.totalRenewableMW
+        curve.chemicalLoadMW[i] += s.chemicalLoadMW
+        curve.externalLoadMW[i] += s.externalLoadMW
+        curve.externalServedMW[i] += s.externalServedMW
+        curve.gridExportMW[i] += s.gridExportMW
+        curve.bessChargeMW[i] += s.bessChargeMW
+        curve.bessDischargeMW[i] += s.bessDischargeMW
+        curve.gridImportMW[i] += s.gridImportMW
+        curve.curtailmentMW[i] += s.curtailmentMW
+        curve.soc[i] += s.soc
+      }
+      const after = engine.getSummary()
+      const delta = (k) => after[k] - before[k]
+      const windMWh = delta('totalWindMWh')
+      const solarMWh = delta('totalSolarMWh')
+      const renewableMWh = delta('totalRenewableMWh')
+      const chemicalMWh = delta('totalChemicalMWh')
+      const externalDemandMWh = delta('totalExternalDemandMWh')
+      const externalServedMWh = delta('totalExternalServedMWh')
+      const gridExportMWh = delta('gridExportMWh')
+      const exportedMWh = delta('exportedMWh')
+      const importedMWh = delta('importedMWh')
+      const curtailedMWh = delta('curtailedMWh')
+      const bessChargedMWh = delta('bessChargedMWh')
+      const bessDischargedMWh = delta('bessDischargedMWh')
+      const bessLossMWh = delta('bessLossMWh')
+      const unservedMWh = delta('unservedMWh')
+      const h2Tonnes = delta('estimatedH2Tonnes')
+      const nh3Tonnes = delta('estimatedNh3ExportTonnes')
+      daily.push({
+        dayIndex: d,
+        scenario,
+        windMWh,
+        solarMWh,
+        renewableMWh,
+        chemicalMWh,
+        externalDemandMWh,
+        externalServedMWh,
+        gridExportMWh,
+        exportedMWh,
+        importedMWh,
+        curtailedMWh,
+        bessChargedMWh,
+        bessDischargedMWh,
+        bessLossMWh,
+        unservedMWh,
+        h2Tonnes,
+        nh3Tonnes,
+        peakRenewableMW,
+        peakGridExportMW,
+        peakImportMW,
+        peakCurtailmentMW,
+        minSocPct: minSoc * 100,
+        maxSocPct: maxSoc * 100,
+        endSoc,
+        endSocPct: endSoc * 100,
+        greenSelfSufficiencyPct:
+          chemicalMWh > 0 ? clamp((1 - importedMWh / chemicalMWh) * 100, 0, 100) : 100,
+        renewableUtilizationPct:
+          renewableMWh > 0 ? clamp((1 - curtailedMWh / renewableMWh) * 100, 0, 100) : 100,
+        curtailmentPct:
+          renewableMWh > 0 ? clamp((curtailedMWh / renewableMWh) * 100, 0, 100) : 0,
+        externalSatisfactionPct:
+          externalDemandMWh > 0
+            ? clamp((externalServedMWh / externalDemandMWh) * 100, 0, 100)
+            : 100,
+      })
+    }
+
+    // 24h 平均曲线
+    if (nDays > 0) {
+      for (let k = 0; k < curveKeys.length; k++) {
+        const arr = curve[curveKeys[k]]
+        for (let i = 0; i < arr.length; i++) arr[i] /= nDays
+      }
+    }
+
+    const totals = engine.getSummary()
+    return {
+      days: nDays,
+      stepsPerDay,
+      stepSec,
+      steps: nDays * stepsPerDay,
+      scenario,
+      daily,
+      totals,
+      summary: totals,
+      curve24h: curve,
+      history: engine.getHistory(),
+      engine,
+    }
+  }
 
   /* =====================================================================
    * 导出（挂到 FactorySkill.SGLS；Node 下同时支持 CJS）
@@ -974,6 +2019,19 @@
       gridImportMaxMW: cfg.gridImportMaxMW,
     }
   }
+
+  // Issue #06：源-网-荷-储双向互动、多负荷分配与对外传输调度引擎（文档 §4.5 / §4.6）
+  SGLS.dispatchDefaults = DISPATCH_DEFAULTS
+  SGLS.resolveDispatchConfig = resolveDispatchConfig
+  SGLS.resolveChemicalLoad = resolveChemicalLoad
+  SGLS.receiverTargetMW = receiverTargetMW
+  SGLS.readStationUtilization = readStationUtilization
+  SGLS.createSglsEngine = createSglsEngine
+  /** 文档 §8.3 契约别名：createEnergy(config) */
+  SGLS.createEnergy = createEnergy
+  /** 文档 §8.3 契约别名：stepEnergy(engine, simSec, desSnapshot) */
+  SGLS.stepEnergy = stepEnergy
+  SGLS.simulateDays = simulateDays
 
   if (typeof module !== 'undefined' && module.exports) module.exports = SGLS
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this)
