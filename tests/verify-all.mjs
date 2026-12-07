@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 脚手架自检（Issue #01）：确认运行时能在 Node 里跑通无头仿真，并能打包出单文件 HTML。
-// 后续 Issue 会在此基础上补充产能、瓶颈与视觉断言。
+// Issue #03 起追加 9 工位规格回归：调用 tests/spec-check.test.mjs（结构、双模式产能、
+// 无死锁/NaN、确定性、打包）。
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -35,6 +36,13 @@ step('check.mjs 无头仿真', () => {
   const out = run('scripts/check.mjs', spec, '--days', '1')
   for (const needle of ['forecast over 1 production days', 'bottleneck:']) {
     if (!out.includes(needle)) throw new Error(`未找到 "${needle}"；输出：\n${out}`)
+  }
+})
+
+step('spec-check.test.mjs 9 工位规格回归', () => {
+  const out = run('tests/spec-check.test.mjs') // 非 0 退出会直接抛错
+  if (!out.includes('pass ') || !/fail 0/.test(out)) {
+    throw new Error(`规格回归未全部通过；输出：\n${out}`)
   }
 })
 
