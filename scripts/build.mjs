@@ -36,6 +36,7 @@ const html = `<!doctype html>
 <script>${js(read('runtime/kit.js'))}</script>
 <script>${js(read('runtime/world.js'))}</script>
 <script>${js(read('runtime/app.js'))}</script>
+<script>${js(read('src/sgls-energy.js'))}</script>
 <script>
 ${js(specSrc)}
 </script>

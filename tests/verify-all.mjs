@@ -46,6 +46,13 @@ step('spec-check.test.mjs 9 工位规格回归', () => {
   }
 })
 
+step('energy-generation.test.mjs 风光出力引擎回归', () => {
+  const out = run('tests/energy-generation.test.mjs') // 非 0 退出会直接抛错
+  if (!out.includes('pass ') || !/fail 0/.test(out)) {
+    throw new Error(`能量引擎回归未全部通过；输出：\n${out}`)
+  }
+})
+
 step('build.mjs 单文件打包', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'green-h2-nh3-'))
   const out = path.join(dir, 'verify.html')
@@ -54,7 +61,7 @@ step('build.mjs 单文件打包', () => {
     const html = fs.readFileSync(out, 'utf8')
     if (!html.startsWith('<!doctype html')) throw new Error('产物不是 HTML')
     if (html.length < 800000) throw new Error(`产物过小：${html.length} 字节`)
-    for (const needle of ['FactorySkill.define', 'THREE', 'Factory Skill (MIT)']) {
+    for (const needle of ['FactorySkill.define', 'THREE', 'Factory Skill (MIT)', 'SGLS.evaluateGeneration']) {
       if (!html.includes(needle)) throw new Error(`产物缺少 "${needle}"`)
     }
     console.log(`     ${(html.length / 1024).toFixed(0)} KB`)
