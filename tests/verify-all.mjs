@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+// 脚手架自检（Issue #01）：确认运行时能在 Node 里跑通无头仿真，并能打包出单文件 HTML。
+// 后续 Issue 会在此基础上补充产能、瓶颈与视觉断言。
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const root = path.join(here, '..')
+const spec = path.join(root, 'src', 'spec.js')
+const node = process.execPath
+let failed = 0
+
+function step(name, fn) {
+  try {
+    fn()
+    console.log(`OK   ${name}`)
+  } catch (err) {
+    failed += 1
+    console.error(`FAIL ${name}: ${err.message}`)
+  }
+}
+
+function run(script, ...args) {
+  return execFileSync(node, [path.join(root, script), ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+}
+
+step('check.mjs 无头仿真', () => {
+  const out = run('scripts/check.mjs', spec, '--days', '1')
+  for (const needle of ['forecast over 1 production days', 'bottleneck:']) {
+    if (!out.includes(needle)) throw new Error(`未找到 "${needle}"；输出：\n${out}`)
+  }
+})
+
+step('build.mjs 单文件打包', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'green-h2-nh3-'))
+  const out = path.join(dir, 'verify.html')
+  try {
+    run('scripts/build.mjs', spec, out)
+    const html = fs.readFileSync(out, 'utf8')
+    if (!html.startsWith('<!doctype html')) throw new Error('产物不是 HTML')
+    if (html.length < 800000) throw new Error(`产物过小：${html.length} 字节`)
+    for (const needle of ['FactorySkill.define', 'THREE', 'Factory Skill (MIT)']) {
+      if (!html.includes(needle)) throw new Error(`产物缺少 "${needle}"`)
+    }
+    console.log(`     ${(html.length / 1024).toFixed(0)} KB`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+if (failed) {
+  console.error(`\n${failed} 项失败`)
+  process.exit(1)
+}
+console.log('\n全部通过')

@@ -1,0 +1,12 @@
+{
+  "name": "green-h2-nh3-sgls-factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "源网荷储一体化 × 风光制氢制氨 × 对外传输 3D 实时离散事件仿真微缩工厂",
+  "license": "MIT",
+  "scripts": {
+    "check": "node scripts/check.mjs src/spec.js",
+    "build": "node scripts/build.mjs src/spec.js dist/green-h2-nh3-sgls-factory.html",
+    "test": "node tests/verify-all.mjs"
+  }
+}
