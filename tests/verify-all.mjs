@@ -73,6 +73,7 @@ for (const [file, label] of [
   ['tests/kit-h2-n2.test.mjs', 'kit-h2-n2 3D 电解槽/储氢球罐/空分塔回归'],
   ['tests/kit-nh3-export.test.mjs', 'kit-nh3-export 3D 合成氨/液氨罐/外送枢纽回归'],
   ['tests/kit-tokens.test.mjs', 'kit-tokens 自定义 Token 与特效回归'],
+  ['tests/hud-sgls.test.mjs', 'hud-sgls 源网荷储 HUD 与中文界面回归'],
 ]) {
   step(label, () => {
     const out = run(file)
@@ -92,7 +93,7 @@ step('build.mjs 单文件打包', () => {
     if (html.length < 800000) throw new Error(`产物过小：${html.length} 字节`)
     for (const needle of [
       'FactorySkill.define', 'THREE', 'Factory Skill (MIT)', 'SGLS.evaluateGeneration',
-      'wind_turbine', 'grid_substation', 'electrolyzer_unit', 'haber_reactor', 'export_terminal', 'sglsFx',
+      'wind_turbine', 'grid_substation', 'electrolyzer_unit', 'haber_reactor', 'export_terminal', 'sglsFx', 'SglsHud',
     ]) {
       if (!html.includes(needle)) throw new Error(`产物缺少 "${needle}"`)
     }
