@@ -43,6 +43,9 @@
   if (!K.sglsFx || typeof K.sglsFx.powerLine !== 'function' || typeof K.sglsFx.pipeRack !== 'function') return
 
   const VERSION = '1.0.0'
+  /* createSglsEnhancement 内部用 const root = K.group(world.root) 遮蔽了这里的 root，
+   * 需要读 window.innerWidth / location / document / factory 时一律用 GLOBAL。 */
+  const GLOBAL = root
   const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
   const clamp01 = (v) => (Number.isFinite(v) ? (v < 0 ? 0 : v > 1 ? 1 : v) : 0)
   const clampNum = (v, a, b) => Math.min(b, Math.max(a, Number.isFinite(v) ? v : a))
@@ -149,6 +152,69 @@
     }
     if (c.x1 - c.x0 < 0.3 || c.z1 - c.z0 < 0.3) return null
     return c
+  }
+
+  /* ------------------------------------------------------------------
+   * 全景相机取景（Issue #16）
+   * ------------------------------------------------------------------ */
+
+  /** 场内最高设备的包络高度：风机塔筒 + 机舱 ≈ 9 m，厂房墙 7.5 m，取 10 m 做安全余量。 */
+  const SCENE_HEIGHT = 10
+
+  /**
+   * 左右 HUD 面板 + 顶部提示条 + 底部速度条在视口里占掉的像素。
+   * 面板本身是固定像素宽（src/hud-sgls.css / runtime/hud.css），这里只在极窄视口下
+   * 按比例收一点，保证中间至少还剩 36% 的宽度给沙盘。
+   */
+  function hudSafeInsets(viewW, viewH) {
+    const w = Math.max(320, num(viewW, 1920))
+    const h = Math.max(240, num(viewH, 1080))
+    return {
+      left: Math.min(344, w * 0.32),
+      right: Math.min(372, w * 0.32),
+      top: Math.min(96, h * 0.14),
+      bottom: Math.min(84, h * 0.12),
+    }
+  }
+
+  /**
+   * 求「把给定世界坐标点全部框进 HUD 安全区」所需的最小相机距离（二分）。
+   * 相机参数与 runtime/app.js 的 setView 完全一致：position = target + 方向(az, el) × dist，
+   * 竖直视场角 fov，aspect = 视口宽高比。返回 NaN 表示无解（调用方回退旧公式）。
+   */
+  function fitDistance(points, target, az, el, fovDeg, aspect, safe, viewW, viewH) {
+    if (!points || !points.length || !(aspect > 0) || !(fovDeg > 0) || !(fovDeg < 180)) return NaN
+    const f = 1 / Math.tan((fovDeg * Math.PI) / 360)
+    const sa = Math.sin(az), ca = Math.cos(az), se = Math.sin(el), ce = Math.cos(el)
+    const fwd = { x: -sa * ce, y: -se, z: -ca * ce } // 相机 → 目标
+    let rx = -fwd.z, rz = fwd.x // right = normalize(cross(fwd, worldUp))
+    const rl = Math.hypot(rx, rz)
+    if (!(rl > 0)) return NaN
+    rx /= rl; rz /= rl
+    const up = { x: -rz * fwd.y, y: rz * fwd.x - rx * fwd.z, z: rx * fwd.y } // cross(right, fwd)
+    const nx0 = -1 + (2 * safe.left) / viewW
+    const nx1 = 1 - (2 * safe.right) / viewW
+    const ny0 = -1 + (2 * safe.bottom) / viewH
+    const ny1 = 1 - (2 * safe.top) / viewH
+    if (!(nx1 > nx0) || !(ny1 > ny0)) return NaN
+    const fits = (dist) => {
+      for (const p of points) {
+        const vx = p.x - target.x, vy = p.y - target.y, vz = p.z - target.z
+        const depth = dist + vx * fwd.x + vy * fwd.y + vz * fwd.z
+        if (!(depth > 1)) return false
+        const nx = ((vx * rx + vz * rz) * f) / (depth * aspect)
+        const ny = ((vx * up.x + vy * up.y + vz * up.z) * f) / depth
+        if (nx < nx0 || nx > nx1 || ny < ny0 || ny > ny1) return false
+      }
+      return true
+    }
+    let lo = 4, hi = 20000
+    if (!fits(hi)) return NaN
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2
+      if (fits(mid)) hi = mid; else lo = mid
+    }
+    return hi
   }
 
   function polylineLength(points) {
@@ -685,6 +751,7 @@
       const lb = world.lineBounds || b
       const rects = [lb]
       for (const key of ['wind', 'solar', 'bess', 'external']) if (overlay.zones[key]) rects.push(overlay.zones[key])
+      if (base) rects.push(base) // 沙盘底盘包住全部内容，连它一起框进安全区
       let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
       for (const r of rects) {
         if (!r) continue
@@ -692,12 +759,53 @@
         z0 = Math.min(z0, r.z0); z1 = Math.max(z1, r.z1)
       }
       if (!Number.isFinite(x0)) { x0 = b.x0; x1 = b.x1; z0 = b.z0; z1 = b.z1 }
-      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2
-      const spanW = Math.max(x1 - x0, (z1 - z0) * 1.75) * 0.66
       const cam = world.look && world.look.camera
       const fov = cam && Number.isFinite(cam.fov) ? cam.fov : 22
-      const dist = spanW / (2 * Math.tan((fov * Math.PI) / 360)) * 0.98 + 6
-      overlay.framing = { az: 0.68, el: 0.72, dist, target: { x: cx, y: 0, z: cz + 1.5 } }
+      const az = 0.68
+      const el = 0.72
+      // Issue #16：全景默认相机必须把整座工厂框进「左右 HUD 面板之间」的中央可视区，
+      // 否则对外传输枢纽与受端园区会被右侧产线面板挡住。app.js 的轨道目标固定为
+      // world.lineBounds 的中心（ctr），所以这里用同一个 target 做投影求解，
+      // 只调 dist（app.js 只从 spec.look.camera 读 az / el / dist）。
+      const target = { x: (lb.x0 + lb.x1) / 2, y: 0, z: (lb.z0 + lb.z1) / 2 + 1.5 }
+      const cornerPts = []
+      for (const y of [0, SCENE_HEIGHT]) {
+        for (const x of [x0, x1]) for (const z of [z0, z1]) cornerPts.push({ x, y, z })
+      }
+      const spanW = Math.max(x1 - x0, (z1 - z0) * 1.75) * 0.66
+      const legacy = spanW / (2 * Math.tan((fov * Math.PI) / 360)) * 0.98 + 6
+
+      /** 按「当前视口尺寸」重新求全景取景。视口变化（窗口缩放 / 设备模拟切换）时会被调用。 */
+      function computeFraming() {
+        const viewW = Math.max(320, num(GLOBAL.innerWidth, 1920))
+        const viewH = Math.max(240, num(GLOBAL.innerHeight, 1080))
+        const aspect = viewW / viewH
+        const safe = hudSafeInsets(viewW, viewH)
+        const fitted = fitDistance(cornerPts, target, az, el, fov, aspect, safe, viewW, viewH)
+        const dist = Number.isFinite(fitted) && fitted > 0 ? fitted : legacy
+        return { az, el, dist, target, safe, viewW, viewH, aspect, fov, legacyDist: legacy }
+      }
+
+      let userMoved = false
+      /** 重新求取景；apply=true 时把相机摆回全景（仅在用户没动过视角时由 autoRefit 调用）。 */
+      overlay.refit = function (apply) {
+        const f = computeFraming()
+        overlay.framing = f
+        const spec = plan && plan.spec
+        if (spec) {
+          spec.look = Object.assign({}, spec.look || {})
+          spec.look.camera = { az: f.az, el: f.el, dist: f.dist }
+        }
+        const app = GLOBAL.factory
+        if (app && app.home && typeof app.home === 'object') app.home.dist = f.dist
+        if (app && app.controls && typeof app.controls === 'object') {
+          // OrbitControls.update() 每帧把距离夹回 maxDistance，重新取景后必须一起放开
+          const want = f.dist * 1.6
+          if (!(app.controls.maxDistance >= want)) app.controls.maxDistance = want
+        }
+        if (apply) overlay.applyFraming(world.look && world.look.camera)
+        return f
+      }
       overlay.applyFraming = function (camera) {
         try {
           if (!camera || !camera.position || typeof camera.lookAt !== 'function') return false
@@ -713,12 +821,31 @@
           return false
         }
       }
-      // 未覆盖时给该工厂写入合理的全景俯视默认相机（app.js 随后读取 spec.look.camera）
-      const spec = plan && plan.spec
-      if (spec && (!spec.look || !spec.look.camera)) {
-        spec.look = Object.assign({}, spec.look || {}, {
-          camera: { az: overlay.framing.az, el: overlay.framing.el, dist: overlay.framing.dist },
-        })
+      overlay.refit(false) // app.js 紧接着读 spec.look.camera 建 OrbitControls
+
+      // 用户一旦手动拖动 / 滚轮，就不再自动重新取景（只更新 spec.look.camera 供下次复位）
+      try {
+        const cv = GLOBAL.document && typeof GLOBAL.document.getElementById === 'function' ? GLOBAL.document.getElementById('fs-canvas') : null
+        if (cv && typeof cv.addEventListener === 'function') {
+          const mark = function () { userMoved = true }
+          cv.addEventListener('pointerdown', mark)
+          cv.addEventListener('wheel', mark, { passive: true })
+        }
+      } catch (e) { /* 忽略 */ }
+
+      /** 每帧调用：视口尺寸变了且用户没动过视角 → 重新求取景并摆回全景。 */
+      overlay.autoRefit = function () {
+        try {
+          if (userMoved) return false
+          const w = Math.max(320, num(GLOBAL.innerWidth, 1920))
+          const h = Math.max(240, num(GLOBAL.innerHeight, 1080))
+          const f = overlay.framing
+          if (f && f.viewW === w && f.viewH === h) return false
+          overlay.refit(true)
+          return true
+        } catch (e) {
+          return false
+        }
       }
     } catch (e) {
       warn(e)
@@ -738,12 +865,42 @@
     }
     const GRID = ['electrolyzer', 'haber_bosch', 'nh3_storage']
 
+    /* Issue #16：雾随相机距离等比缩放。
+     * runtime/look.js 把雾写死成 near=260 / far=900，那是按 dist≈475 的默认取景标定的；
+     * 全景取景为了让开左右 HUD 面板被拉到 730 以上之后，整座沙盘会落进雾里发灰。
+     * 这里按「相机到场站中心距离」等比缩放 near / far（保持 260:900 的原始观感比例），
+     * 用户缩放时观感一致。?clean=1（影片录制）时 app.js 自己改过雾，不动它。 */
+    const FOG_NEAR_RATIO = 260 / 475
+    const FOG_FAR_RATIO = 900 / 475
+    let keepFog = false
+    try {
+      const q = GLOBAL.location && typeof GLOBAL.location.search === 'string' ? GLOBAL.location.search : ''
+      keepFog = /[?&]clean=1\b/.test(q)
+    } catch (e) { keepFog = false }
+    overlay.fog = { keepFog, nearRatio: FOG_NEAR_RATIO, farRatio: FOG_FAR_RATIO, lastDist: 0 }
+    function syncFog() {
+      try {
+        const look = world.look
+        const cam = look && look.camera
+        const fog = look && look.scene && look.scene.fog
+        const f = overlay.framing
+        if (keepFog || !cam || !cam.position || !fog || !f || !f.target) return
+        const d = Math.hypot(cam.position.x - f.target.x, cam.position.y - f.target.y, cam.position.z - f.target.z)
+        if (!(d > 1) || Math.abs(d - overlay.fog.lastDist) < 0.5) return
+        overlay.fog.lastDist = d
+        fog.near = d * FOG_NEAR_RATIO
+        fog.far = d * FOG_FAR_RATIO
+      } catch (e) { /* 忽略：雾只是观感，失败不影响主循环 */ }
+    }
+
     let windowLevel = num(overlay.windowLevel, 0.22)
     let t = 0
 
     overlay.update = function (dt) {
       const step = Math.min(0.12, Math.max(0, num(dt, 0)))
       t += step
+      if (typeof overlay.autoRefit === 'function') overlay.autoRefit()
+      syncFog()
       const snap = readSnapshot()
       const windMW = num(snap && snap.windMW, 0)
       const solarMW = num(snap && snap.solarMW, 0)

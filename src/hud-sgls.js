@@ -1103,13 +1103,15 @@
       return
     }
 
-    // 用 setTimeout 而不是 rAF 调度：标签页在后台时 rAF 会被暂停，
-    // 中文化就会一直拖着；定时器只是被降频，画面一回到前台立刻已是中文。
+    // Issue #16：这里原来用 setTimeout(pass, 16) 把翻译推迟一轮，结果原生 HUD 每 0.25 s
+    // 刷新一次（app.js 的 paintHud 会重写 textContent）就会有一帧左右显示英文原文——
+    // 肉眼是闪烁，截图则直接拍到英文。MutationObserver 回调本身就是微任务（在下一帧
+    // 绘制之前执行），直接翻译即可：既不会闪，也不需要 rAF（后台标签页照样翻译）。
     const schedule = function () {
       if (info.scheduled) return
       info.scheduled = true
-      if (typeof root.setTimeout === 'function') root.setTimeout(pass, 16)
-      else pass()
+      pass()
+      info.scheduled = false
     }
 
     const observer = new MO(function (records) {

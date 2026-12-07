@@ -71,7 +71,11 @@
     controls.maxPolarAngle = 1.2
     controls.minPolarAngle = 0.25
     controls.minDistance = 12
-    controls.maxDistance = span * 5
+    // Issue #16：spec.look.camera.dist 可能是按 HUD 安全区反解出来的全景距离（src/world-sgls.js），
+    // 会超过按产线跨度估的 span × 5；OrbitControls.update() 每帧会把距离夹回 maxDistance，
+    // 所以这里至少放开到默认视角距离的 1.6 倍，否则全景取景一进帧循环就被拉近、右侧被面板挡住。
+    controls.maxDistance = Math.max(span * 5, view.dist * 1.6)
+    app.controls = controls // Issue #16：src/world-sgls.js 在视口变化后重新取景时要同步放开上限
     controls.target.copy(ctr)
     const setView = (v, target = ctr) => {
       cam.position.set(target.x + Math.sin(v.az) * Math.cos(v.el) * v.dist, target.y + Math.sin(v.el) * v.dist, target.z + Math.cos(v.az) * Math.cos(v.el) * v.dist)
@@ -336,7 +340,11 @@
     } else {
       let last = performance.now()
       const loop = (now) => {
-        const dt = Math.min(0.05, (now - last) / 1000)
+        // Issue #16：rAF 的时间戳是「这一帧开始」的合成器时间，窗口被最小化/遮挡后恢复时
+        // 可能早于上面 performance.now() 取到的 last，dt 变成负数 → app.t 变负 → at = max(0, …)
+        // 恒为 0 → world.assemble(0) 永远停在「未装配」状态（机台 scale.y=0.001、右侧 HUD 不淡入）。
+        // 这里把 dt 夹到 [0, 0.05]，装配进度不再受时间戳回退影响。
+        const dt = Math.min(0.05, Math.max(0, (now - last) / 1000))
         last = now
         if (!document.hidden) frameStep(dt)
         requestAnimationFrame(loop)

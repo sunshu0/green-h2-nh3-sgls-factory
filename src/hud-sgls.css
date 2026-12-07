@@ -526,3 +526,36 @@ body.fs-film .sgls-live { animation: none !important; }
   .sgls-seg,
   .sgls-soc-fill { transition: none !important; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Issue #16 浏览器视觉验收修复
+ *
+ * 只在 src/hud-sgls.css 里覆盖原生 HUD 的三处遮挡 / 留白，不改 runtime/hud.css：
+ *   1. .fs-corner.tr（右上角标题）与右侧产线面板 .fs-panel（top 30 / right 30）
+ *      位置重叠，文字被「吞吐量」卡片压住 → 直接隐藏（内容与顶部提示条重复）。
+ *   2. .fs-corner.tl（Factory Skill · kicker）在 1280 宽下伸进顶部提示条 →
+ *      窄屏收窄并省略。
+ *   3. .fs-list 在 1080p 下 flex:1 撑满面板，9 个工位行只占一半、留一大块空白；
+ *      720p 下又装不下 9 行只能滚动 → 改成按内容高度收缩，矮屏再压缩行高。
+ * ------------------------------------------------------------------------- */
+
+.fs-corner.tr { display: none; }
+
+.fs-list { flex: 0 1 auto; }
+
+@media (max-width: 1560px) {
+  .fs-corner.tl { max-width: 330px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-height: 820px) {
+  .fs-list { padding: 8px 8px 8px 10px; }
+  .fs-st { padding: 3px 8px; row-gap: 2px; }
+  .fs-st .n { font-size: 12px; }
+  .fs-st .bar { height: 6px; }
+}
+
+/* Issue #16：「夜间无风低谷」这类长场景名会把标头标题「源网荷储实时监控」挤成
+ * 「源网荷储实时监…」。标头改成可换行：放不下时场景 / 状态胶囊整体落到第二行，
+ * 标题保持完整。 */
+.sgls-head { flex-wrap: wrap; row-gap: 5px; }
+.sgls-title { flex: 0 0 auto; }
