@@ -1,7 +1,9 @@
 /*
- * 源网荷储一体化 × 风光制氢制氨 × 对外传输 —— 能量引擎（Issue #04）
+ * 源网荷储一体化 × 风光制氢制氨 × 对外传输 —— 能量引擎（Issue #04 / #05）
  *
- * 本文件是 src/sgls-energy.js 的「第一部分：风光昼夜波动出力引擎」。
+ * 本文件分两部分：
+ *   「风光昼夜波动出力引擎」（Issue #04，§A~§D）
+ *   「电化学储能 BESS 充放电控制器与 SOC 状态机」（Issue #05，§E）
  * 唯一数值来源：docs/architecture.md v1.0（2026-12-07 基线冻结）。
  * 配置契约：src/spec.js 的 sglsConfig（source / grid / tokens），调用时直接传入，
  * 本文件只保留一份「未传配置时」的兜底镜像 SGLS.defaultConfig（数值与 sglsConfig
@@ -31,10 +33,10 @@
  *   §C 场景预设              SGLS.SCENARIOS（normal / clear_windy / calm_night /
  *                            cloudy_gust / grid_limited）
  *   §D 纯函数 API            evaluateGeneration / sampleDayGeneration / profile
- *   §E 预留：Issue #5 BESS   状态机（createEnergy / stepEnergy）将读取本文件的
- *                            场景参数（bess*）与 sampleDayGeneration 的逐时曲线。
+ *   §E BESS 充放电（#05）    createBessState / stepBess / createBessController
  *   §F 预留：Issue #6 电网/多负荷  调度优先级将读取 scenarios.gridExportLimitMW /
- *                            importLimitMW / receiverFactor（文档 §4.6 顺序不可调换）。
+ *                            importLimitMW / receiverFactor（文档 §4.6 顺序不可调换），
+ *                            并按 §4.6 顺序调用 §E 的 stepBess 结算充/放电。
  */
 ;(function (root) {
   'use strict'
@@ -552,14 +554,384 @@
   }
 
   /* =====================================================================
-   * §E. 预留：Issue #5 电化学储能（BESS）
-   *   计划 API（本次不实现，保持文件结构清晰）：
-   *     SGLS.createEnergy(config)  → state { socMWh, importedMWh, exportedMWh, ... }
-   *     SGLS.stepEnergy(state, dtSec, opts)  → 按文档 §4.6 优先级推进
-   *   本文件提供的接入点：
-   *     - sampleDayGeneration(...).points 的逐时风光功率曲线
-   *     - SCENARIOS[*].gridExportLimitMW / importLimitMW（外送/下网边界）
+   * §E. 电化学储能（BESS）充放电控制器与 SOC 状态机（Issue #05）
+   *
+   * 数值来源：文档 §4.1（40 MW / 80 MWh、单程 94%、SOC 10%~90%、初始 50%），
+   * 参数优先级：调用方传入的配置 > 本节的 BESS_DEFAULTS（与 sglsConfig.bess 一致，
+   * 由 tests/energy-bess.test.mjs 逐项比对，防止两套数漂移）。
+   *
+   * 配置入口兼容四种写法（resolveBessConfig 统一归一）：
+   *   1) 整个 spec             { sglsConfig: { bess: {...} } }（src/spec.js 的产物）
+   *   2) sglsConfig            { bess: {...}, source: {...}, ... }
+   *   3) 裸 bess 配置          { capacityMWh: 80, ... }
+   *   4) HUD 局部覆盖          { capacityMWh: 120 } —— 只覆盖给出的字段
+   * 字段别名（两套命名都认，见 resolveBessConfig）：
+   *   maxChargeMW / maxDischargeMW  ←→ powerMW
+   *   chargeEfficiency / dischargeEfficiency ←→ oneWayEff（缺省时用 roundTripEff 开方兜底）
+   *   initialSoc ←→ socInit
+   *
+   * 能量口径（每步 dtHours 小时）：
+   *   充电：入库 ΔE = chargeMW · dt · η_c        损耗 lossMW = chargeMW · (1 − η_c)
+   *   放电：出库 ΔE = −dischargeMW · dt / η_d     损耗 lossMW = dischargeMW · (1/η_d − 1)
+   *   即：ΔE_stored = chargeMW·dt·η_c − dischargeMW·dt/η_d
+   *   累计量 totalChargedMWh / totalDischargedMWh 记的是交流侧（PCS 外端口）电量，
+   *   与文档 §4.6 调度账「充 68.1 / 放 56.4 MWh」同口径。
+   *
+   * 状态机字段 state（严格五态，括号内为进入条件）：
+   *   charging     本步有充电功率（chargeMW > 0）
+   *   discharging  本步有放电功率（dischargeMW > 0）
+   *   full         无功率且 SOC 已顶到 socMax（想充也充不进）
+   *   empty        无功率且 SOC 已压到 socMin（想放也放不出）
+   *   idle         其余情况（静置；含容量为 0 的退化配置）
+   *
+   * 纯函数性（文档 §8.3）：stepBess 不改传入的 state，返回新对象；
+   * 不读全局、不写 console、不出现 Math.random。dtHours <= 0 或输入非法时
+   * 安全返回 0 功率（surplus / deficit 如实透出净功率），绝不产生 NaN。
    * ===================================================================*/
+
+  /** 兜底 BESS 配置：与 src/spec.js 的 sglsConfig.bess 同值（文档 §4.1）。 */
+  const BESS_DEFAULTS = {
+    capacityMWh: 80,
+    maxChargeMW: 40,
+    maxDischargeMW: 40,
+    chargeEfficiency: 0.94,
+    dischargeEfficiency: 0.94,
+    socMin: 0.1,
+    socMax: 0.9,
+    initialSoc: 0.5,
+  }
+
+  // 判定阈值：功率 < 1e-9 MW 视为 0（浮点残差不算「在充电」）
+  const BESS_POWER_EPS = 1e-9
+
+  /** SOC 归一化：允许 0~1 小数，也接受 10/50/90 这类百分数写法。 */
+  function normSoc(v, fallback) {
+    let x = num(v, fallback)
+    if (x > 1 && x <= 100) x = x / 100
+    return clamp(x, 0, 1)
+  }
+
+  /** 把 config 逐层剥到「bess 参数对象」；未给则返回空对象（由调用方补默认）。 */
+  function bessSource(config) {
+    let c = config
+    if (c && typeof c === 'object' && c.sglsConfig && typeof c.sglsConfig === 'object') c = c.sglsConfig
+    if (c && typeof c === 'object' && c.bess && typeof c.bess === 'object') c = c.bess
+    return c && typeof c === 'object' ? c : {}
+  }
+
+  // HUD 热更新只认这些字段（别名一并列出，避免 updateConfig 把整份默认值写回去）
+  const BESS_OVERRIDE_KEYS = [
+    'capacityMWh', 'maxChargeMW', 'maxDischargeMW', 'powerMW',
+    'chargeEfficiency', 'dischargeEfficiency', 'oneWayEff', 'roundTripEff',
+    'chargeEff', 'dischargeEff', 'etaCharge', 'etaDischarge', 'efficiency',
+    'socMin', 'socMax', 'initialSoc', 'socInit',
+  ]
+
+  /**
+   * 归一化 BESS 配置。
+   * @param {object} [config] spec / sglsConfig / 裸 bess 配置 / 局部覆盖（可省略）
+   * @returns {{capacityMWh:number, maxChargeMW:number, maxDischargeMW:number,
+   *            chargeEfficiency:number, dischargeEfficiency:number,
+   *            socMin:number, socMax:number, initialSoc:number,
+   *            usableMWh:number, roundTripEfficiency:number}}
+   */
+  function resolveBessConfig(config) {
+    const c = bessSource(config)
+    const D = BESS_DEFAULTS
+
+    const capacityMWh = Math.max(0, num(c.capacityMWh, num(c.capacity, D.capacityMWh)))
+    const powerMW = num(c.powerMW, null)
+    const maxChargeMW = Math.max(0, num(c.maxChargeMW, num(c.chargeMaxMW, num(powerMW, D.maxChargeMW))))
+    const maxDischargeMW = Math.max(0, num(c.maxDischargeMW, num(c.dischargeMaxMW, num(powerMW, D.maxDischargeMW))))
+
+    // 效率：先单程字段 → oneWayEff → 往返效率开方（对称假设）
+    const oneWay = num(c.oneWayEff, num(c.efficiency, null))
+    const roundTrip = num(c.roundTripEff, num(c.roundTripEfficiency, null))
+    const fromRoundTrip = roundTrip != null && roundTrip > 0 && roundTrip <= 1 ? Math.sqrt(roundTrip) : null
+    let etaC = num(c.chargeEfficiency, num(c.chargeEff, num(c.etaCharge, num(c.etaC, num(oneWay, fromRoundTrip)))))
+    let etaD = num(c.dischargeEfficiency, num(c.dischargeEff, num(c.etaDischarge, num(c.etaD, num(oneWay, fromRoundTrip)))))
+    etaC = clamp(num(etaC, D.chargeEfficiency), 1e-6, 1)
+    etaD = clamp(num(etaD, D.dischargeEfficiency), 1e-6, 1)
+
+    let socMin = normSoc(c.socMin, D.socMin)
+    let socMax = normSoc(c.socMax, D.socMax)
+    if (socMax < socMin) {
+      const t = socMin
+      socMin = socMax
+      socMax = t // 上下限写反时交换，保证包线始终有效
+    }
+    const initialSoc = clamp(normSoc(num(c.initialSoc, c.socInit), D.initialSoc), socMin, socMax)
+
+    return {
+      capacityMWh,
+      maxChargeMW,
+      maxDischargeMW,
+      chargeEfficiency: etaC,
+      dischargeEfficiency: etaD,
+      socMin,
+      socMax,
+      initialSoc,
+      usableMWh: (socMax - socMin) * capacityMWh,
+      roundTripEfficiency: etaC * etaD,
+    }
+  }
+
+  /** 只从局部对象里挑出 BESS 认识的字段（updateConfig 用，不补默认值）。 */
+  function pickBessOverride(partial) {
+    const c = bessSource(partial)
+    const out = {}
+    for (let i = 0; i < BESS_OVERRIDE_KEYS.length; i++) {
+      const k = BESS_OVERRIDE_KEYS[i]
+      if (c[k] !== undefined) out[k] = c[k]
+    }
+    return out
+  }
+
+  /** 状态容错：缺字段 / NaN 时补 0，并按当前配置把 storedMWh 夹回包线。 */
+  function normalizeBessState(state, cfg) {
+    const s = state && typeof state === 'object' ? state : {}
+    const lo = cfg.socMin * cfg.capacityMWh
+    const hi = cfg.socMax * cfg.capacityMWh
+    let stored = num(s.storedMWh, null)
+    if (stored == null) stored = num(s.soc, cfg.initialSoc) * cfg.capacityMWh
+    stored = clamp(stored, lo, hi) // 配置热更新后旧状态可能越界，这里兜住
+    return {
+      soc: cfg.capacityMWh > 0 ? stored / cfg.capacityMWh : 0,
+      storedMWh: stored,
+      totalChargedMWh: Math.max(0, num(s.totalChargedMWh, 0)),
+      totalDischargedMWh: Math.max(0, num(s.totalDischargedMWh, 0)),
+      totalLossMWh: Math.max(0, num(s.totalLossMWh, 0)),
+      equivalentFullCycles: Math.max(0, num(s.equivalentFullCycles, 0)),
+      state: typeof s.state === 'string' ? s.state : 'idle',
+      lastChargeMW: Math.max(0, num(s.lastChargeMW, 0)),
+      lastDischargeMW: Math.max(0, num(s.lastDischargeMW, 0)),
+    }
+  }
+
+  /** 五态判定：有功率优先，无功率时看是否顶在上下限。 */
+  function classifyBessState(storedMWh, chargeMW, dischargeMW, loMWh, hiMWh) {
+    if (chargeMW > BESS_POWER_EPS) return 'charging'
+    if (dischargeMW > BESS_POWER_EPS) return 'discharging'
+    const atTop = storedMWh >= hiMWh - 1e-9
+    const atBottom = storedMWh <= loMWh + 1e-9
+    if (atTop && !atBottom) return 'full'
+    if (atBottom && !atTop) return 'empty'
+    return 'idle'
+  }
+
+  /**
+   * 创建 BESS 初始状态（文档 §4.1：初始 SOC 50%）。
+   * @param {object} [config] 见 resolveBessConfig
+   * @returns {{soc:number, storedMWh:number, totalChargedMWh:number,
+   *            totalDischargedMWh:number, totalLossMWh:number,
+   *            equivalentFullCycles:number, state:string,
+   *            lastChargeMW:number, lastDischargeMW:number}}
+   */
+  function createBessState(config) {
+    const cfg = resolveBessConfig(config)
+    const storedMWh = cfg.initialSoc * cfg.capacityMWh
+    return {
+      soc: cfg.capacityMWh > 0 ? storedMWh / cfg.capacityMWh : 0,
+      storedMWh,
+      totalChargedMWh: 0,
+      totalDischargedMWh: 0,
+      totalLossMWh: 0,
+      equivalentFullCycles: 0,
+      state: classifyBessState(storedMWh, 0, 0, cfg.socMin * cfg.capacityMWh, cfg.socMax * cfg.capacityMWh),
+      lastChargeMW: 0,
+      lastDischargeMW: 0,
+    }
+  }
+
+  /**
+   * 核心纯函数：推进一步 BESS 充放电（不改传入 state）。
+   *
+   * @param {object} state          createBessState 的产物（或上一步的 .state）
+   * @param {number} netPowerMW     风光净余电（>0 充电、<0 放电补缺口）
+   * @param {number} dtHours        步长（小时）；<= 0 或非法时安全返回 0 功率
+   * @param {object} [config]       见 resolveBessConfig
+   * @returns {{
+   *   state: object,          // 新的 BESS 状态（下面各字段都由它派生）
+   *   chargeMW: number,       // 实际充电功率（交流侧，≥ 0）
+   *   dischargeMW: number,    // 实际放电功率（交流侧，≥ 0）
+   *   surplusMW: number,      // 充不完的净余电（→ 外送 / 弃风弃光）
+   *   deficitMW: number,      // 放不完的缺口（→ 下网补电）
+   *   lossMW: number,         // 本步变换损耗功率（MW，按上述口径）
+   *   deltaStoredMWh: number, // 电池入库能量变化（充为正、放为负）
+   *   bessState: string,      // charging / discharging / full / empty / idle
+   *   soc: number, storedMWh: number, netPowerMW: number, dtHours: number,
+   *   batteryMW: number       // 交流侧净功率，正 = 从电网侧吸收
+   * }}
+   */
+  function stepBess(state, netPowerMW, dtHours, config) {
+    const cfg = resolveBessConfig(config)
+    const prev = normalizeBessState(state, cfg)
+    const net = num(netPowerMW, 0)
+    const dt = num(dtHours, 0)
+    const loMWh = cfg.socMin * cfg.capacityMWh
+    const hiMWh = cfg.socMax * cfg.capacityMWh
+    const idlePower = Math.max(0, net)
+    const idleNeed = Math.max(0, -net)
+
+    // ---- 安全短路：步长非法 / 容量为 0 → 不动作，但仍如实透出供需缺口 ----
+    if (!(dt > 0) || !(cfg.capacityMWh > 0)) {
+      const frozen = Object.assign({}, prev, {
+        state: classifyBessState(prev.storedMWh, 0, 0, loMWh, hiMWh),
+        lastChargeMW: 0,
+        lastDischargeMW: 0,
+      })
+      return {
+        state: frozen,
+        chargeMW: 0,
+        dischargeMW: 0,
+        surplusMW: idlePower,
+        deficitMW: idleNeed,
+        lossMW: 0,
+        deltaStoredMWh: 0,
+        bessState: frozen.state,
+        soc: frozen.soc,
+        storedMWh: frozen.storedMWh,
+        netPowerMW: net,
+        dtHours: dt,
+        batteryMW: 0,
+      }
+    }
+
+    let chargeMW = 0
+    let dischargeMW = 0
+    let surplusMW = 0
+    let deficitMW = 0
+    let lossMW = 0
+
+    if (net > 0) {
+      // 优先充电：功率受额定与「SOC 上沿剩余空间」双重限幅
+      const headroomMWh = hiMWh - prev.storedMWh
+      const headroomMW = headroomMWh > 0 ? headroomMWh / (dt * cfg.chargeEfficiency) : 0
+      chargeMW = Math.min(net, cfg.maxChargeMW, Math.max(0, headroomMW))
+      if (!(chargeMW > 0)) chargeMW = 0
+      lossMW = chargeMW * (1 - cfg.chargeEfficiency)
+      surplusMW = Math.max(0, net - chargeMW)
+    } else if (net < 0) {
+      // 供能缺口：优先放电补能，功率受额定与「SOC 下沿可用能量」双重限幅
+      const needMW = -net
+      const roomMWh = prev.storedMWh - loMWh
+      const roomMW = roomMWh > 0 ? (roomMWh * cfg.dischargeEfficiency) / dt : 0
+      dischargeMW = Math.min(needMW, cfg.maxDischargeMW, Math.max(0, roomMW))
+      if (!(dischargeMW > 0)) dischargeMW = 0
+      lossMW = dischargeMW * (1 / cfg.dischargeEfficiency - 1)
+      deficitMW = Math.max(0, needMW - dischargeMW)
+    }
+
+    const deltaStoredMWh = chargeMW * dt * cfg.chargeEfficiency - (dischargeMW * dt) / cfg.dischargeEfficiency
+
+    // SOC 严格钳位：正常路径不会触发，只吸收浮点残差（文档 §8.3 不变量）
+    let storedMWh = prev.storedMWh + deltaStoredMWh
+    if (storedMWh > hiMWh) storedMWh = hiMWh
+    else if (storedMWh < loMWh) storedMWh = loMWh
+    const actualDeltaMWh = storedMWh - prev.storedMWh
+
+    const totalChargedMWh = prev.totalChargedMWh + chargeMW * dt
+    const totalDischargedMWh = prev.totalDischargedMWh + dischargeMW * dt
+    const totalLossMWh = prev.totalLossMWh + lossMW * dt
+    // 等效满循环次数 = （交流侧累计充电量 + 累计放电量）/（2 × 额定容量）
+    // 即「充放各走满 1 个容量」记 1 次；文档 §4.1 的日循环上限 2 次按此口径比较。
+    const equivalentFullCycles = (totalChargedMWh + totalDischargedMWh) / (2 * cfg.capacityMWh)
+
+    const next = {
+      soc: clamp(storedMWh / cfg.capacityMWh, cfg.socMin, cfg.socMax),
+      storedMWh,
+      totalChargedMWh,
+      totalDischargedMWh,
+      totalLossMWh,
+      equivalentFullCycles,
+      state: classifyBessState(storedMWh, chargeMW, dischargeMW, loMWh, hiMWh),
+      lastChargeMW: chargeMW,
+      lastDischargeMW: dischargeMW,
+    }
+
+    return {
+      state: next,
+      chargeMW,
+      dischargeMW,
+      surplusMW,
+      deficitMW,
+      lossMW,
+      deltaStoredMWh: actualDeltaMWh,
+      bessState: next.state,
+      soc: next.soc,
+      storedMWh: next.storedMWh,
+      netPowerMW: net,
+      dtHours: dt,
+      batteryMW: chargeMW - dischargeMW,
+    }
+  }
+
+  /**
+   * 面向对象的便捷封装（Issue #6 调度与 HUD 滑块实时调参直接用这个）。
+   *
+   * @param {object} [config] 见 resolveBessConfig
+   * @returns {{
+   *   step(netPowerMW:number, dtHours:number): object,   // 返回与 stepBess 相同的结算对象
+   *   getState(): object,                                // 状态副本（改它不影响控制器）
+   *   getConfig(): object,                               // 归一化后的配置副本
+   *   getLastOutcome(): object|null,                     // 最近一步的结算对象
+   *   reset(config?): object,                            // 回到初始 SOC，可顺带换配置
+   *   updateConfig(partial): object                      // 热更新（HUD 滑块），返回新配置
+   * }}
+   */
+  function createBessController(config) {
+    let cfg = resolveBessConfig(config)
+    let state = createBessState(cfg)
+    let lastOutcome = null
+
+    return {
+      step(netPowerMW, dtHours) {
+        lastOutcome = stepBess(state, netPowerMW, dtHours, cfg)
+        state = lastOutcome.state
+        return lastOutcome
+      },
+      getState() {
+        return Object.assign({}, state)
+      },
+      getConfig() {
+        return Object.assign({}, cfg)
+      },
+      getLastOutcome() {
+        return lastOutcome
+      },
+      reset(nextConfig) {
+        if (nextConfig !== undefined) cfg = resolveBessConfig(nextConfig)
+        state = createBessState(cfg)
+        lastOutcome = null
+        return Object.assign({}, state)
+      },
+      /**
+       * 热更新（HUD 滑块）：只覆盖传入字段，其余沿用当前值；
+       * 容量/区间变化后把 storedMWh 夹回新包线，重算 soc 与等效循环，SOC 不越界。
+       */
+      updateConfig(partial) {
+        const patch = pickBessOverride(partial)
+        cfg = resolveBessConfig(Object.assign({}, cfg, patch))
+        const lo = cfg.socMin * cfg.capacityMWh
+        const hi = cfg.socMax * cfg.capacityMWh
+        const storedMWh = clamp(state.storedMWh, lo, hi)
+        state = Object.assign({}, state, {
+          storedMWh,
+          soc: cfg.capacityMWh > 0 ? storedMWh / cfg.capacityMWh : 0,
+          equivalentFullCycles:
+            cfg.capacityMWh > 0
+              ? (state.totalChargedMWh + state.totalDischargedMWh) / (2 * cfg.capacityMWh)
+              : 0,
+          state: classifyBessState(storedMWh, 0, 0, lo, hi),
+          lastChargeMW: 0,
+          lastDischargeMW: 0,
+        })
+        lastOutcome = null
+        return Object.assign({}, cfg)
+      },
+    }
+  }
+
 
   /* =====================================================================
    * §F. 预留：Issue #6 电网 / 多负荷调度
@@ -584,6 +956,13 @@
   SGLS.evaluateGeneration = evaluateGeneration
   SGLS.sampleDayGeneration = sampleDayGeneration
   SGLS.profile = profile
+
+  // Issue #05：BESS 充放电控制器与 SOC 状态机（文档 §4.1 / §4.6）
+  SGLS.bessDefaults = BESS_DEFAULTS
+  SGLS.resolveBessConfig = resolveBessConfig
+  SGLS.createBessState = createBessState
+  SGLS.stepBess = stepBess
+  SGLS.createBessController = createBessController
   /** 便捷：归一化后的容量（供 #5/#6 与 HUD 读取，不重复扫描 config） */
   SGLS.capacities = function (config) {
     const cfg = normalizeConfig(config)
