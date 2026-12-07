@@ -149,8 +149,8 @@ test('sglsConfig 数据契约与 architecture.md 基线一致', () => {
   assert.ok(c.scenarios[c.defaultScenario], 'defaultScenario 必须存在于 scenarios')
   assert.equal(c.scenarios.windy.windFactor, 2.0)
 
-  // stages：5 个工艺阶段，shape 均为 runtime/kit.js 合法形状（文档 §5.3）
-  const legalShapes = ['puck', 'can', 'bottle', 'crate']
+  // stages：5 个工艺阶段，shape 为自定义或内置合法形状（文档 §5.3 + Issue #11）
+  const legalShapes = ['puck', 'can', 'bottle', 'crate', 'energy_pulse', 'h2_bundle', 'n2_cylinder', 'nh3_drum', 'nh3_out']
   assert.deepEqual(Object.keys(spec.stages), ['energy_pulse', 'h2_bundle', 'n2_cylinder', 'nh3_drum', 'nh3_out'])
   for (const [k, v] of Object.entries(spec.stages)) {
     assert.ok(legalShapes.includes(v.shape), `${k}: 非法 shape ${v.shape}`)

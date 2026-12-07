@@ -228,16 +228,17 @@
    * ===================================================================*/
 
   const stages = {
-    energy_pulse: { shape: 'puck', color: '#e8b64c', scale: 0.9 }, // 绿电脉冲（琥珀黄）
-    h2_bundle: { shape: 'can', color: '#7fb2e5', scale: 1.0 }, // 氢束 89 kg（氢蓝）
-    n2_cylinder: { shape: 'bottle', color: '#9fb3c8', scale: 1.0 }, // 氮瓶 411 kg（氮灰蓝）
-    nh3_drum: { shape: 'can', color: '#a9d6e8', scale: 1.15 }, // 氨桶 0.5 t（液氨浅青）
-    nh3_out: { shape: 'crate', color: '#c49a63', scale: 1.0 }, // 发运件（木箱棕）
+    energy_pulse: { shape: 'energy_pulse', color: '#e8b64c', scale: 0.9 }, // 绿电脉冲（琥珀黄）
+    h2_bundle: { shape: 'h2_bundle', color: '#7fb2e5', scale: 1.0 }, // 氢束 89 kg（氢蓝）
+    n2_cylinder: { shape: 'n2_cylinder', color: '#9fb3c8', scale: 1.0 }, // 氮瓶 411 kg（氮灰蓝）
+    nh3_drum: { shape: 'nh3_drum', color: '#a9d6e8', scale: 1.05 }, // 氨罐箱 0.5 t（液氨浅青）
+    nh3_out: { shape: 'nh3_out', color: '#c49a63', scale: 1.0 }, // 外输液氨罐箱（发运色）
   }
 
   /* =====================================================================
    * 3. 九大工位（文档 §6.1 参数总表 + §6.2 note + §6.3 实装台数）
    *    servers 全部显式给出：风电/光伏按装机定容，其余按 sizing 公式取整。
+   *    全部 9 个工位均已绑定专属定制 3D 模型（Issue #7~#10）。
    * ===================================================================*/
 
   const stations = [
@@ -245,7 +246,7 @@
     {
       id: 'wind_gen',
       name: '风电汇集发电单元',
-      machine: 'tank', // 目标定制模型：wind_turbine（Issue #7）；内置近似：立式塔筒
+      machine: 'wind_turbine', // 专属 3D 模型（src/kit-wind-solar.js）
       input: 'energy_pulse',
       stage: 'energy_pulse',
       ct: 2877, // 6 MW 机组发 1 个 4.795 MWh 脉冲
@@ -257,7 +258,6 @@
       mtbf: 2000 * 3600,
       mttr: 36 * 3600,
       yield: 1.0,
-      look: { radius: 0.85, height: 5.2 },
       note: '6 MW 机组额定出力下 1 个绿电脉冲（4.795 MWh）用时 0.80 h；3500 h/年，CF 40%',
     },
 
@@ -265,7 +265,7 @@
     {
       id: 'solar_gen',
       name: '光伏阵列发电单元',
-      machine: 'cell', // 目标定制模型：solar_array（Issue #7）；内置近似：低矮玻璃阵列柜
+      machine: 'solar_array', // 专属 3D 模型（src/kit-wind-solar.js）
       input: 'energy_pulse',
       stage: 'energy_pulse',
       ct: 631, // 8.33 MWac 阵列块发 1 个 1.461 MWh 脉冲
@@ -277,7 +277,6 @@
       mtbf: 8000 * 3600,
       mttr: 48 * 3600,
       yield: 1.0,
-      look: { w: 3.6, d: 1.3, h: 1.2 },
       note: '10 MWp 阵列块（8.33 MWac）发 1 个脉冲（1.461 MWh）用时 10.5 min；1600 h/年',
     },
 
@@ -285,7 +284,7 @@
     {
       id: 'bess_grid',
       name: '储能调频与电网升压汇流站',
-      machine: 'formation', // 目标定制模型：grid_substation（Issue #8）；内置近似：电池簇 + 变流柜
+      machine: 'grid_substation', // 专属 3D 模型（src/kit-bess-grid.js）
       after: ['wind_gen', 'solar_gen'],
       stage: 'energy_pulse',
       ct: 375, // 60 MW 汇集通道处理 1 个 6.256 MWh 汇流脉冲
@@ -304,8 +303,7 @@
     {
       id: 'electrolyzer',
       name: '电解水制氢厂房（ALK/PEM）',
-      machine: 'bay', // 目标定制模型：electrolyzer_unit（Issue #7）；内置近似：洁净厂房 + 行车
-      variant: 'cleanroom',
+      machine: 'electrolyzer_unit', // 专属 3D 模型（src/kit-h2-n2.js）
       after: ['bess_grid'],
       stage: 'h2_bundle',
       ct: 3330, // 5 MW 模组产 89 kg H2 需 4.625 MWh
@@ -324,7 +322,7 @@
     {
       id: 'h2_storage',
       name: '氢气纯化压缩与高压储氢球罐',
-      machine: 'chamber', // 目标定制模型：h2_sphere_tank（Issue #7）；内置近似：卧式压力容器
+      machine: 'h2_sphere_tank', // 专属 3D 模型（src/kit-h2-n2.js）
       after: ['electrolyzer'],
       stage: 'h2_bundle',
       ct: 320, // 1000 kg/h 隔膜压缩机压 89 kg
@@ -336,7 +334,6 @@
       mtbf: 2000 * 3600,
       mttr: 24 * 3600,
       yield: 0.998,
-      look: { radius: 1.05, length: 4.2 },
       note: '1000 kg/h 隔膜压缩机压 89 kg 用 320 s；纯化再生排放 0.2%',
     },
 
@@ -344,7 +341,7 @@
     {
       id: 'asu_n2',
       name: '深冷空分制氮单元（N₂ 支路）',
-      machine: 'tank', // 目标定制模型：asu_tower（Issue #8）；内置近似：高瘦冷箱塔
+      machine: 'asu_tower', // 专属 3D 模型（src/kit-h2-n2.js）
       input: 'n2_cylinder',
       stage: 'n2_cylinder',
       ct: 480, // 3.1 t/h N2 冷箱产 411 kg
@@ -356,7 +353,6 @@
       mtbf: 6000 * 3600,
       mttr: 48 * 3600,
       yield: 1.0,
-      look: { radius: 0.7, height: 7.2 },
       note: '3.1 t/h N₂ 冷箱产 411 kg 用 480 s；0.45 kWh/kg 含压缩',
     },
 
@@ -364,7 +360,7 @@
     {
       id: 'haber_bosch',
       name: '哈伯-博施合成氨反应塔与冷凝',
-      machine: 'tank', // 目标定制模型：haber_reactor（Issue #9）；内置近似：合成塔
+      machine: 'haber_reactor', // 专属 3D 模型（src/kit-nh3-export.js）
       after: ['h2_storage', 'asu_n2'],
       stage: 'nh3_drum',
       ct: 240, // 7.5 t/h 合成塔产 0.5 t NH3
@@ -376,7 +372,6 @@
       mtbf: 6000 * 3600,
       mttr: 72 * 3600,
       yield: 0.995,
-      look: { radius: 0.85, height: 5.0 },
       note: '7.5 t/h 合成塔产 0.5 t NH₃ 用 240 s；弛放气损失 0.5%',
     },
 
@@ -384,7 +379,7 @@
     {
       id: 'nh3_storage',
       name: '低温液氨储罐与质检稳压',
-      machine: 'tank', // 目标定制模型：nh3_cryo_tank（Issue #9）；内置近似：双壁低温罐
+      machine: 'nh3_cryo_tank', // 专属 3D 模型（src/kit-nh3-export.js）
       after: ['haber_bosch'],
       stage: 'nh3_drum',
       ct: 220, // 8.2 t/h 液氨泵 + 质检稳压
@@ -396,7 +391,6 @@
       mtbf: 4000 * 3600,
       mttr: 24 * 3600,
       yield: 0.997,
-      look: { radius: 1.7, height: 3.2 },
       note: '液氨泵 + 质检稳压 8.2 t/h，0.5 t 用 220 s；降级 0.3%',
     },
 
@@ -404,7 +398,7 @@
     {
       id: 'outbound_export',
       name: '对外传输枢纽',
-      machine: 'bay', // 目标定制模型：export_terminal（Issue #10）；内置近似：装车月台 + 行车
+      machine: 'export_terminal', // 专属 3D 模型（src/kit-nh3-export.js）
       after: ['nh3_storage'],
       stage: 'nh3_out',
       ct: 10800, // 25 t 槽车装车 3 h（含质检/计量/过磅）

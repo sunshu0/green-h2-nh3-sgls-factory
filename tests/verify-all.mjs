@@ -67,6 +67,21 @@ step('energy-dispatch.test.mjs 源-网-荷-储调度引擎回归', () => {
   }
 })
 
+for (const [file, label] of [
+  ['tests/kit-wind-solar.test.mjs', 'kit-wind-solar 3D 风机/光伏模型回归'],
+  ['tests/kit-bess-grid.test.mjs', 'kit-bess-grid 3D 储能/升压站模型回归'],
+  ['tests/kit-h2-n2.test.mjs', 'kit-h2-n2 3D 电解槽/储氢球罐/空分塔回归'],
+  ['tests/kit-nh3-export.test.mjs', 'kit-nh3-export 3D 合成氨/液氨罐/外送枢纽回归'],
+  ['tests/kit-tokens.test.mjs', 'kit-tokens 自定义 Token 与特效回归'],
+]) {
+  step(label, () => {
+    const out = run(file)
+    if (!out.includes('pass ') || !/fail 0/.test(out)) {
+      throw new Error(`${label} 未全部通过；输出：\n${out}`)
+    }
+  })
+}
+
 step('build.mjs 单文件打包', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'green-h2-nh3-'))
   const out = path.join(dir, 'verify.html')
@@ -75,7 +90,10 @@ step('build.mjs 单文件打包', () => {
     const html = fs.readFileSync(out, 'utf8')
     if (!html.startsWith('<!doctype html')) throw new Error('产物不是 HTML')
     if (html.length < 800000) throw new Error(`产物过小：${html.length} 字节`)
-    for (const needle of ['FactorySkill.define', 'THREE', 'Factory Skill (MIT)', 'SGLS.evaluateGeneration']) {
+    for (const needle of [
+      'FactorySkill.define', 'THREE', 'Factory Skill (MIT)', 'SGLS.evaluateGeneration',
+      'wind_turbine', 'grid_substation', 'electrolyzer_unit', 'haber_reactor', 'export_terminal', 'sglsFx',
+    ]) {
       if (!html.includes(needle)) throw new Error(`产物缺少 "${needle}"`)
     }
     console.log(`     ${(html.length / 1024).toFixed(0)} KB`)
