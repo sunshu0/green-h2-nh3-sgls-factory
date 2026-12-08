@@ -559,3 +559,18 @@ body.fs-film .sgls-live { animation: none !important; }
  * 标题保持完整。 */
 .sgls-head { flex-wrap: wrap; row-gap: 5px; }
 .sgls-title { flex: 0 0 auto; }
+
+/* ---------------------------------------------------------------------------
+ * Issue #19 科普化视觉修复
+ *
+ * 1. 顶部居中的 .fs-prompt 是 factory-skill 学 Fig 做的伪 AI 输入框
+ *    （"> 源网荷储一体化…… ↑"），静态展示时会让人以为是可交互的提问框。
+ *    默认隐藏，只有 URL 带 ?intro=1（播放开场打字动画）时才由 src/hud-sgls.js
+ *    给 body 挂 .sgls-intro 显示出来。
+ * 2. 左上角水印 "Factory skill" 的中文化在 src/hud-sgls.js 的 EXACT_ZH 里，
+ *    这里不动。
+ * ------------------------------------------------------------------------- */
+
+body:not(.sgls-intro) .fs-prompt { display: none; }
+
+body.sgls-intro .fs-prompt { display: flex; }
