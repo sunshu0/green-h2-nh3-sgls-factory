@@ -15,6 +15,11 @@
  *   4. 给 Issue #14 预留控制面板插槽（#sgls-controls-slot）与刷新回调
  *      FactorySkill.SglsHud.refresh()。
  *
+ *   5. Issue #19 科普化：默认隐藏伪 AI 输入框 .fs-prompt（仅 ?intro=1 显示）、
+ *      左上角 "Factory skill" 水印改为「能源科普沙盘」、右侧面板去离散制造业黑话，
+ *      并用能量引擎实时数据覆盖侧栏 wind_gen / solar_gen / bess_grid 三行的利用率
+ *      （夜间光伏显示 0 %，不再出现假的橙色阻塞）。
+ *
  * 环境约束
  *   - 浏览器：作为普通 <script> 内联执行（scripts/build.mjs 拼接），因此**没有**顶层
  *     import / export，全文不出现脚本闭合标签，只挂到 FactorySkill.SglsHud。
@@ -30,7 +35,7 @@
   const FS = (root.FactorySkill = root.FactorySkill || {})
   const Hud = (FS.SglsHud = FS.SglsHud || {})
 
-  Hud.version = '1.0.0'
+  Hud.version = '1.1.0'
 
   /* =====================================================================
    * §1. 中文文案与常量（HUD 文案的唯一来源，测试直接比对）
@@ -480,13 +485,20 @@
    * §5. 原生 HUD 中文化（纯字符串映射，DOM 侧只负责搬运）
    * ===================================================================*/
 
-  /** 精确匹配（整段文本） */
+  /**
+   * 精确匹配（整段文本）。
+   * Issue #19：右侧面板讲的是源网荷储科普沙盘，不再沿用离散制造业的产能黑话。
+   */
   const EXACT_ZH = {
-    Throughput: '吞吐量',
-    Takt: '节拍',
-    WIP: '在制品',
-    'Lead time': '交付周期',
+    Throughput: '绿氨日产',
+    Takt: '单吨耗时',
+    WIP: '系统存量',
+    'Lead time': '转化周期',
     Bottleneck: '瓶颈工位',
+    // 左上角水印：runtime/app.js 在 spec.fig 缺省时写死 "Factory skill"
+    'Factory skill': '能源科普沙盘',
+    'Factory Skill': '能源科普沙盘',
+    'FACTORY SKILL': '能源科普沙盘',
     measuring: '评估中…',
     'Forecasting…': '预测中…',
     Forecasting: '预测中…',
@@ -569,6 +581,12 @@
       .replace(/ per token/g, ' 每 token')
   }
 
+  /** 仿真小时 → 日间/夜间（06:00–18:59 日间，其余夜间；与光伏发电时段对齐） */
+  function periodZh(hour) {
+    const h = Number(hour)
+    return h >= 6 && h < 19 ? '日间' : '夜间'
+  }
+
   /** 动态文本（带数字/时间的模板） */
   const PHRASE_RULES = [
     [/^([\d.,]+) % of target$/, function (m) { return m[1] + ' % 目标达成' }],
@@ -576,7 +594,10 @@
     [/^(.+) \/ day$/, function (m) { return unitZh(m[1]) + ' / 天' }],
     [/^(.+?)\s*\/day, bottleneck$/, function (m) { return unitZh(m[1]) + '/天 · 瓶颈' }],
     [/^last (.+)$/, function (m) { return '最近 ' + durationZh(m[1]) }],
-    [/^day (\d+) · (\d{2}:\d{2}) · shift (\w+)$/, function (m) { return '第 ' + m[1] + ' 天 · ' + m[2] + ' · 班次 ' + m[3] }],
+    // Issue #19：班次换成能量场景的日间/夜间（06:00–18:59 日间）
+    [/^day (\d+) · (\d{2}):(\d{2}) · shift (\w+)$/, function (m) {
+      return '第 ' + m[1] + ' 天 · ' + m[2] + ':' + m[3] + ' · ' + periodZh(Number(m[2]))
+    }],
     [/^(\d{2}:\d{2}) · paused$/, function (m) { return m[1] + ' · 已暂停' }],
     [/^(\d+) % busy · (\d+) % down · (\d+) (?:machine|machines)$/, function (m) {
       return '运行 ' + m[1] + ' % · 停机 ' + m[2] + ' % · ' + m[3] + ' 台'
@@ -587,7 +608,8 @@
     [/^MTBF (.+) h · MTTR (.+) min · failures so far (\d+)$/, function (m) {
       return '平均无故障 ' + m[1] + ' h · 平均修复 ' + m[2] + ' min · 累计故障 ' + m[3] + ' 次'
     }],
-    [/^yield ([\d.]+) % · scrapped (\d+)$/, function (m) { return '良率 ' + m[1] + ' % · 报废 ' + m[2] + ' 件' }],
+    // Issue #19：收率 / 工艺损耗（原「良率 / 报废 件」）
+    [/^yield ([\d.]+) % · scrapped (\d+)$/, function (m) { return '收率 ' + m[1] + ' % · 工艺损耗 ' + m[2] + ' 单元' }],
     // 检查器首行的「机台型号 · batch N · 每台容量」组合
     [/^([a-z_]+) · batch (\d+) · (\d+) units inside each$/, function (m) {
       return machineZh(m[1]) + ' · 批量 ' + m[2] + ' · 每台容 ' + m[3] + ' 件'
@@ -636,6 +658,98 @@
     const out = translateCore(core)
     if (out === core) return raw
     return raw.slice(0, a) + out + raw.slice(b)
+  }
+
+  /* =====================================================================
+   * §5b. 右侧工位列表的源/网真实利用率（Issue #19，纯函数）
+   *
+   * 原生 DES 侧栏按「离散装配利用率」着色：wind_gen / solar_gen / bess_grid 这三行
+   * 在夜间无风时仍会显示「光伏阵列 28 % + 大片橙色阻塞」，和左侧实时功率自相矛盾。
+   * 这里改由能量引擎快照驱动：
+   *   绿条 busy   = 实际出力 / 装机（储能升压站取储能功率与并网潮流占比的较大者）
+   *   橙条 blocked 只表示弃风弃光（限电），不再有假的阻塞
+   * 输出是纯数据（0~1 占比 + 文案），DOM 搬运在 §6 的 paintStations 里。
+   * ===================================================================*/
+
+  const STATION_UTIL_IDS = ['wind_gen', 'solar_gen', 'bess_grid']
+
+  function pctText(ratio) {
+    return Math.round(clamp(num(ratio, 0), 0, 1) * 100) + '%'
+  }
+
+  /**
+   * 三个源/网工位的真实活跃度。
+   * @param {object} snapshot 能量引擎快照（windMW / solarMW / bessChargeMW / …）
+   * @param {object} params   engine.getParameters()（装机、功率上限）
+   * @returns {object} { wind_gen: {u,busy,blocked,starved,down,title}, … }
+   */
+  function buildStationUtilization(snapshot, params) {
+    const s = snapshot && typeof snapshot === 'object' ? snapshot : {}
+    const p = params && typeof params === 'object' ? params : {}
+    const out = {}
+
+    // 风电：绿条 = 实际出力 / 装机；橙条 = 限电占装机的比例
+    const windMW = Math.max(0, num(s.windMW, 0))
+    const windCap = Math.max(1e-9, num(p.windInstalledMW, 120))
+    const windBusy = clamp(windMW / windCap, 0, 1)
+    const curtailMW = Math.max(0, num(s.curtailmentMW, 0))
+    const windBlocked = curtailMW > 0.5 ? clamp(curtailMW / windCap, 0, 1 - windBusy) : 0
+    out.wind_gen = {
+      u: pctText(windBusy),
+      busy: round(windBusy, 4),
+      blocked: round(windBlocked, 4),
+      starved: 0,
+      down: 0,
+      title: '风机机组 ' + fmt1(windMW) + ' / ' + fmt1(windCap) + ' MW' +
+        (windBlocked > 0 ? ' · 全站弃风弃光 ' + fmt1(curtailMW) + ' MW' : ''),
+    }
+
+    // 光伏：绿条 = 实际出力 / 交流装机。getParameters().solarInstalledMW 本身就是
+    // 交流侧装机 pvACMW（缺省 66.7 MW，≈ 80 MWp ÷ 1.2），不能再除一次 1.2；
+    // 夜间出力 < 0.05 MW 时明确显示 0 %（休眠），busy / blocked 全清零。
+    const solarMW = Math.max(0, num(s.solarMW, 0))
+    const solarCapRaw = num(p.solarInstalledMW, 0)
+    const solarCap = solarCapRaw > 1 ? solarCapRaw : 66.7
+    const solarSleep = solarMW < 0.05
+    const solarBusy = solarSleep ? 0 : clamp(solarMW / solarCap, 0, 1)
+    out.solar_gen = {
+      u: pctText(solarBusy),
+      busy: round(solarBusy, 4),
+      blocked: 0,
+      starved: 0,
+      down: 0,
+      title: solarSleep
+        ? '光伏阵列 · 夜间休眠 · ' + fmt1(solarMW) + ' MW'
+        : '光伏阵列 ' + fmt1(solarMW) + ' / ' + fmt1(solarCap) + ' MW',
+    }
+
+    // 储能升压站：储能充放电功率占比与并网（外送 / 下网）潮流占比取较大者
+    const chargeMW = Math.max(0, num(s.bessChargeMW, 0))
+    const dischargeMW = Math.max(0, num(s.bessDischargeMW, 0))
+    const bessCapRaw = Math.max(num(p.bessChargeMaxMW, 0), num(p.bessDischargeMaxMW, 0))
+    const bessCap = bessCapRaw > 1 ? bessCapRaw : 40
+    const bessRatio = clamp(Math.max(chargeMW, dischargeMW) / bessCap, 0, 1)
+    const exportMW = Math.max(0, num(s.gridExportMW, 0))
+    const importMW = Math.max(0, num(s.gridImportMW, 0))
+    const exportCap = num(p.maxGridExportMW, 60)
+    const importCap = num(p.maxGridImportMW, 50)
+    const exportRatio = exportCap > 1e-9 ? clamp(exportMW / exportCap, 0, 1) : 0
+    const importRatio = importCap > 1e-9 ? clamp(importMW / importCap, 0, 1) : 0
+    const bessBusy = clamp(Math.max(bessRatio, exportRatio, importRatio), 0, 1)
+    const bessMode = chargeMW > dischargeMW
+      ? '储能充电 ' + fmt1(chargeMW) + ' MW'
+      : dischargeMW > 0 ? '储能放电 ' + fmt1(dischargeMW) + ' MW' : '待机 0.0 MW'
+    out.bess_grid = {
+      u: pctText(bessBusy),
+      busy: round(bessBusy, 4),
+      blocked: 0,
+      starved: 0,
+      down: 0,
+      title: '储能升压站 · ' + bessMode + ' · 外送 ' + fmt1(exportMW) +
+        ' / 下网 ' + fmt1(importMW) + ' MW',
+    }
+
+    return out
   }
 
   /* =====================================================================
@@ -815,6 +929,7 @@
     vm.trend = buildTrendSeries(state.trend, { width: 300, height: 52, hours: 24, nowSec: nowSec })
     state.vm = vm
     render(vm)
+    paintStations()
     return vm
   }
 
@@ -1034,6 +1149,56 @@
     if (el.stripDot) el.stripDot.className = 'sgls-dot sgls-tone-' + vm.status.tone
   }
 
+  /**
+   * Issue #19：用 §5b 的实时活跃度覆盖原生侧栏 wind_gen / solar_gen / bess_grid 三行。
+   * 只改 [data-u] 文本与 .bar > i 的宽度（再挂一个 title 说明），不动 DOM 结构、
+   * 不加事件、不改其它工位；写入前先比较，值没变就不碰节点，避免和 MutationObserver 打转。
+   */
+  function paintStations() {
+    if (typeof document === 'undefined' || !document.getElementById) return 0
+    const snap = state.snapshot
+    if (!snap || typeof snap !== 'object') return 0
+    const list = document.getElementById('fs-list')
+    if (!list) return 0
+    const util = buildStationUtilization(snap, state.params)
+    let changed = 0
+    for (let i = 0; i < STATION_UTIL_IDS.length; i++) {
+      const id = STATION_UTIL_IDS[i]
+      const info = util[id]
+      const row = list.querySelector('.fs-st[data-id="' + id + '"]')
+      if (!row || !info) continue
+      if (row.title !== info.title) {
+        row.title = info.title
+        changed += 1
+      }
+      const uEl = row.querySelector('[data-u]')
+      if (uEl && uEl.textContent !== info.u) {
+        uEl.textContent = info.u
+        changed += 1
+      }
+      const bars = row.querySelectorAll('.bar i')
+      for (let j = 0; j < bars.length; j++) {
+        const bar = bars[j]
+        const ratio = clamp(num(info[bar.getAttribute('data-k')], 0), 0, 1)
+        if (Math.abs(parseFloat(bar.style.width || '0') - ratio * 100) > 0.05) {
+          bar.style.width = (ratio * 100).toFixed(1) + '%'
+          changed += 1
+        }
+      }
+    }
+    return changed
+  }
+
+  /** Issue #19：只有 URL 带 intro=1（播放开场打字）时才给 body 挂 .sgls-intro 显示伪输入框 */
+  function applyIntroFlag() {
+    if (typeof document === 'undefined' || !document.body) return false
+    const loc = root.location
+    const search = loc && typeof loc.search === 'string' ? loc.search : ''
+    const hasIntro = /[?&]intro=1(?:&|$)/.test(search)
+    document.body.classList.toggle('sgls-intro', hasIntro)
+    return hasIntro
+  }
+
   /* ------------------------------------------------------------ 中文化 */
 
   const EN_RE = /[A-Za-z]/
@@ -1094,6 +1259,9 @@
 
     const pass = function () {
       info.scheduled = false
+      // Issue #19：原生 paintHud 每 0.25 s 会把工位行写回 DES 利用率；这里紧跟着
+      // （MutationObserver 回调在下一帧绘制前）覆盖回能量引擎的实时活跃度，肉眼不闪。
+      paintStations()
       translateNodes(document.body)
       if (info.titles) translateTitles()
     }
@@ -1159,6 +1327,9 @@
     if (typeof raf === 'function') {
       const loop = function () {
         state.rafId = raf(loop)
+        // Issue #19：原生 frameStep 每 0.25 s 会把工位行写回 DES 利用率；我们的回调
+        // 排在它之后，逐帧把三个源/网工位改正回来，条不会有橙色假阻塞闪一下。
+        paintStations()
         const now = Date.now()
         if (now - state.lastTickAt < 180) return
         state.lastTickAt = now
@@ -1172,6 +1343,7 @@
 
   function attach(app) {
     if (!app || state.app === app) return
+    applyIntroFlag()
     state.app = app
     state.engine = null
     state.params = null
@@ -1228,8 +1400,12 @@
   function start() {
     if (state.started) return
     state.started = true
+    applyIntroFlag()
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', whenFactoryReady, { once: true })
+      document.addEventListener('DOMContentLoaded', function () {
+        applyIntroFlag()
+        whenFactoryReady()
+      }, { once: true })
       return
     }
     whenFactoryReady()
@@ -1241,6 +1417,7 @@
 
   Hud.buildViewModel = buildViewModel
   Hud.buildTrendSeries = buildTrendSeries
+  Hud.buildStationUtilization = buildStationUtilization
   Hud.translateText = translateText
   Hud.LABELS = LABELS
   Hud.SUPPLY_KEYS = SUPPLY_KEYS
