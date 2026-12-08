@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /*
  * Issue #12 回归测试：3D 微缩场站全景增强（src/world-sgls.js）
+ * Issue #21 同步：#17 露天紧凑三排布局、#18 昼夜光影联动。
  *
  * 覆盖：
  *   1. 源码静态约束：严格 IIFE、无顶层 import / export、无 script 结束标签、
@@ -11,10 +12,13 @@
  *      然后真实调用 FS.createWorld(scene, plan, sim)
  *   3. FS.World 幂等包装：__sglsWorld 标记、baseWorld 保留、重复加载不二次包裹；
  *      非源网荷储 spec 原样放行（无 sglsOverlay）
- *   4. world.sglsOverlay：输电线 ≥ 2、化工管廊 ≥ 2、受端园区建筑与外围补充风机 /
- *      光伏 / 储能均已挂载；各分区包围盒有限、整棵子树无 NaN
+ *   4. world.sglsOverlay：露天紧凑三排（5 列 × 3 排）、无外围重复装饰机台、
+ *      风 / 光 / 化工 / 110 kV 外送四条输电走廊（外送线起自升压站）、
+ *      化工管廊与受端园区建筑；各分区包围盒有限、整棵子树无 NaN
  *   5. 三种 SGLS.latestSnapshot（大风外送 / 夜间无风下网 / 空快照 / 无快照）下
  *      连续调用 world.update(0.016, t) 均不抛错，overlay.last 数值有限
+ *   6. 昼夜光影：太阳方位 / 强度、半球补光、天色雾色与受端窗灯跟随仿真时钟，
+ *      跨日与非法时钟不抛错（Issue #18）
  *
  * 直接运行：node tests/world-sgls.test.mjs
  */
@@ -306,7 +310,7 @@ test('非源网荷储 spec 原样放行：能正常建世界，但不挂 sglsOve
 /* ------------------------------------------------------------------ *
  * 3. 真实构建源网荷储世界
  * ------------------------------------------------------------------ */
-test('真实构建：overlay 分区、输电走廊、化工管廊、受端园区与外围补充机台齐全', () => {
+test('真实构建：露天紧凑三排布局、overlay 分区、输电走廊、化工管廊与受端园区齐全', () => {
   const ctx = loadChain()
   const FS = ctx.FactorySkill
   const T = ctx.THREE
@@ -321,34 +325,58 @@ test('真实构建：overlay 分区、输电走廊、化工管廊、受端园区
   assert.equal(ov.version, '1.0.0')
   assert.ok(ov.group && ov.group.isGroup, 'overlay.group 应为 THREE.Group')
 
+  // Issue #17：露天紧凑三排 —— spec 显式 openAir，9 个工位按 at:[col,row] 落在 3 排 × 5 列
+  assert.equal(plan.spec.openAir, true, 'spec 应声明 openAir: true')
+  assert.equal(world.openAir, true, 'World 应识别露天布局')
+  assert.equal(plan.stations.length, 9, '仍应是 9 大工位')
+  for (const s of plan.stations) assert.ok(Array.isArray(s.at), `${s.id} 缺少 at:[col,row] 布局坐标`)
+  assert.deepEqual([...new Set(plan.stations.map((s) => s.at[1]))].sort(), [0, 1, 2], '应正好铺成 3 排')
+  assert.deepEqual([...new Set(plan.stations.map((s) => s.at[0]))].sort(), [0, 1, 2, 3, 4], '应正好铺成 5 列')
+  // 实际建场时每个工位都按列排布，且 9 个工位都建出来了
+  assert.equal(Object.keys(world.st).length, 9)
+  for (const s of plan.stations) {
+    const S = world.st[s.id]
+    assert.ok(S, `${s.id} 未建场`)
+    assert.equal(S.I.col, s.at[0], `${s.id} 列号与 spec 不一致`)
+    assert.equal(S.I.row, s.at[1], `${s.id} 排号与 spec 不一致`)
+  }
+
   // 分区包围盒
   assertRect(ov.zones.wind, 'zones.wind')
   assertRect(ov.zones.solar, 'zones.solar')
   assertRect(ov.zones.bess, 'zones.bess')
   assertRect(ov.zones.external, 'zones.external')
+  assertRect(ov.zones.hall, 'zones.hall')
+  assertRect(ov.zones.base, 'zones.base')
   assert.ok(Array.isArray(ov.zones.bands) && ov.zones.bands.length >= 3, '室内功能色带不足')
+  for (const b of ov.zones.bands) assertRect(b, 'zones.bands[]')
 
-  // 输电走廊 ≥ 2、化工管廊 ≥ 2、外部受端建筑
-  assert.ok(ov.powerLines.length >= 2, `powerLines=${ov.powerLines.length}，应 ≥ 2`)
+  // Issue #17：外围重复装饰风机 / 光伏 / 储能已移除，只保留 9 个真实工位
+  assert.equal(ov.decor, undefined, '不应再有外围重复装饰机台 decor')
+  assert.deepEqual(Object.keys(ov.counts).sort(), ['externalBuildings', 'pipeRacks', 'powerLines'], 'counts 只统计 overlay 自身构件')
+
+  // 输电走廊：风 / 光 / 化工 / 110 kV 外送四条，化工管廊与外部受端建筑
+  const kinds = Array.from(ov.powerLines, (r) => r.kind).sort()
+  assert.deepEqual(kinds, ['chem', 'export', 'solar', 'wind'], `输电走廊种类不符：${kinds}`)
   assert.ok(ov.pipeRacks.length >= 2, `pipeRacks=${ov.pipeRacks.length}，应 ≥ 2`)
   assert.ok(ov.externalBuildings.length >= 1, '缺少外部受端园区建筑')
   for (const rec of ov.powerLines) assert.equal(typeof rec.fx.update, 'function')
   for (const rec of ov.pipeRacks) assert.equal(typeof rec.fx.update, 'function')
   for (const bld of ov.externalBuildings) assert.ok(bld.winMat && bld.winMat.emissive, '建筑缺少发光窗户材质')
 
-  // 外围补充的风机 / 光伏 / 储能方阵
-  assert.ok(ov.decor.turbines.length >= 1, '缺少外围补充风机')
-  assert.ok(ov.decor.solar.length >= 1, '缺少外围补充光伏')
-  assert.ok(ov.decor.bess.length >= 1, '缺少外围补充储能方阵')
-  for (const m of ov.decor.turbines.concat(ov.decor.solar, ov.decor.bess)) assert.equal(typeof m.anim, 'function')
+  // Issue #17：110 kV 外送线起点改为升压站（不再从物料外送枢纽拉一路长线）
+  const exportLine = ov.powerLines.find((r) => r.kind === 'export')
+  const bess = ov.zones.bess
+  const exp = ov.zones.hall
+  const expBox = new T.Box3().setFromObject(exportLine.fx.group)
+  assert.ok(Math.abs(expBox.min.x - bess.cx) < 1.0,
+    `外送线应起自升压站中心 ${bess.cx.toFixed(1)}，实际 x0=${expBox.min.x.toFixed(1)}`)
+  assert.ok(expBox.min.x < exp.x0 + (exp.x1 - exp.x0) * 0.5, '外送线不应从厂房最右侧的物料枢纽起拉')
 
   // 统计一致 & 相机 framing 有限
   assert.equal(ov.counts.powerLines, ov.powerLines.length)
   assert.equal(ov.counts.pipeRacks, ov.pipeRacks.length)
   assert.equal(ov.counts.externalBuildings, ov.externalBuildings.length)
-  assert.equal(ov.counts.decorTurbines, ov.decor.turbines.length)
-  assert.equal(ov.counts.decorSolar, ov.decor.solar.length)
-  assert.equal(ov.counts.decorBess, ov.decor.bess.length)
   assert.ok(ov.framing && Number.isFinite(ov.framing.dist) && ov.framing.dist > 0, '相机 framing 非法')
   assert.ok(plan.spec.look && plan.spec.look.camera, '应写入默认全景相机')
 
@@ -431,5 +459,74 @@ test('不同 SGLS.latestSnapshot 下连续 update 不抛错，动画数值有限
   const exportLine = ov.powerLines.find((r) => r.kind === 'export')
   assert.ok(exportLine && exportLine.ratio > 0 && exportLine.ratio < 0.5, '下网时外送走廊应为低流量')
 
+  delete SG.latestSnapshot
+})
+
+/* ------------------------------------------------------------------ *
+ * 5. Issue #18：昼夜光影联动
+ * ------------------------------------------------------------------ */
+test('昼夜光影：太阳/半球光、天色雾色与受端窗灯跟随仿真时钟', () => {
+  const ctx = loadChain()
+  const FS = ctx.FactorySkill
+  const T = ctx.THREE
+  const SG = FS.SGLS
+  const plan = fullSpecPlan(ctx)
+  const sim = new FS.Sim(plan)
+  const scene = new T.Scene()
+  scene.background = new T.Color('#000000')
+  scene.fog = new T.Fog('#000000', 120, 420)
+  const sun = new T.DirectionalLight(0xffffff, 1)
+  const hemi = new T.HemisphereLight(0xffffff, 0x111111, 1)
+  const look = { scene, sun, hemi, fitSun() {}, tableColor: '#d9d1c2' }
+  const world = FS.createWorld(look, plan, sim)
+  const ov = world.sglsOverlay
+  assert.ok(ov, 'world.sglsOverlay 未挂载')
+  assert.ok(ov.externalBuildings.length >= 1, '缺少受端建筑，无法核验窗灯')
+
+  const snapAt = (hourOfDay, extra) => Object.assign({
+    hourOfDay, windMW: 60, solarMW: 40,
+    chemicalLoadMW: 57.99, chemicalLoadServedMW: 57.99,
+    externalLoadMW: 30, externalServedMW: 30,
+  }, extra || {})
+  const settle = (hourOfDay, extra) => {
+    SG.latestSnapshot = snapAt(hourOfDay, extra)
+    for (let i = 0; i < 10; i++) world.update(0.016, 60)
+    const dir = sun.position.clone().sub(sun.target.position).normalize()
+    return {
+      sun: sun.intensity,
+      hemi: hemi.intensity,
+      bld: ov.externalBuildings[0].winMat.emissiveIntensity,
+      dirX: dir.x,
+      dirY: dir.y,
+      bg: scene.background.getHex(),
+      fog: scene.fog.color.getHex(),
+    }
+  }
+
+  const noon = settle(12)
+  const midnight = settle(0, { windMW: 2, solarMW: 0 })
+  const dawn = settle(6.5)
+
+  for (const [name, v] of Object.entries({ noon, midnight, dawn })) {
+    for (const k of ['sun', 'hemi', 'bld', 'dirX', 'dirY']) assert.ok(Number.isFinite(v[k]), `${name}.${k} 非有限数`)
+  }
+  // 正午太阳最亮、夜间最暗；半球补光相反，夜里更高一些
+  assert.ok(noon.sun > midnight.sun * 3, `正午太阳 ${noon.sun} 应显著亮于午夜 ${midnight.sun}`)
+  assert.ok(dawn.sun > midnight.sun, `黎明（${dawn.sun}）应比午夜（${midnight.sun}）亮`)
+  assert.ok(midnight.hemi > noon.hemi, '夜间半球补光应高于正午')
+  // 受端窗灯：夜里更亮
+  assert.ok(midnight.bld > noon.bld, `夜间窗灯 ${midnight.bld} 应亮于正午 ${noon.bld}`)
+  // 太阳方向随时钟大幅变化（正午接近头顶，午夜换成月光方向）
+  assert.ok(Math.hypot(noon.dirX - midnight.dirX, noon.dirY - midnight.dirY) > 0.2, '太阳方向没有随时钟变化')
+  // 天色与雾色：正午与午夜必须不同，且都随光照过渡（没有 NaN 色值）
+  assert.notEqual(noon.bg, midnight.bg, '正午与午夜天色应不同')
+  assert.notEqual(noon.fog, midnight.fog, '正午与午夜雾色应不同')
+
+  // 跨日边界（23:59 → 00:00）与非法时钟都不得抛错或产生 NaN
+  SG.latestSnapshot = snapAt(23.99)
+  assert.doesNotThrow(() => world.update(0.016, 61))
+  SG.latestSnapshot = { hourOfDay: NaN, windMW: 10, solarMW: 0 }
+  assert.doesNotThrow(() => world.update(0.016, 62))
+  assert.ok(Number.isFinite(sun.intensity) && Number.isFinite(hemi.intensity), '非法时钟后光照仍应是有限数')
   delete SG.latestSnapshot
 })

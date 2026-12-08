@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /*
  * Issue #13 源网荷储实时监控 HUD 回归测试（src/hud-sgls.js / src/hud-sgls.css）
+ * Issue #21 同步：#19 科普化中文词表与 wind_gen / solar_gen / bess_grid 实时活跃度。
  *
  * 覆盖：
  *   1. 脚本语义：IIFE、无顶层 import/export、无脚本闭合标签、挂载 FactorySkill.SglsHud
  *   2. Node 无头安全：无 document 时只挂纯函数，不触碰 DOM、不启动定时器
  *   3. CSS 完整性：非空、括号配对、离线安全、配色变量与必需选择器齐全
  *   4. 原生 HUD 中文化字典：标题/标签/状态/动态模板逐条比对，且幂等
+ *   4b. buildStationUtilization：源/网三行由能量引擎驱动，夜间光伏 0 %、无假阻塞
  *   5. 真实 SGLS 引擎 normal / clear_windy / calm_night 各 96 步（24 h）：
  *      视图模型全程无 NaN、功率平衡两侧占比合计 100 %、SOC 夹在 10~90 %、
  *      累计外送与液氨外输单调不减
@@ -196,11 +198,15 @@ test('src/hud-sgls.css：非空、括号配对、离线安全、配色与选择�
 test('原生 HUD 中文化字典：标题/标签/状态/动态模板 + 幂等', () => {
   const T = hud().translateText
   const exact = [
-    ['Throughput', '吞吐量'],
-    ['Takt', '节拍'],
-    ['WIP', '在制品'],
-    ['Lead time', '交付周期'],
+    // Issue #19：右侧面板按源网荷储科普口径命名，不再用离散制造业黑话
+    ['Throughput', '绿氨日产'],
+    ['Takt', '单吨耗时'],
+    ['WIP', '系统存量'],
+    ['Lead time', '转化周期'],
     ['Bottleneck', '瓶颈工位'],
+    // Issue #19：左上角 factory-skill 水印
+    ['Factory skill', '能源科普沙盘'],
+    ['FACTORY SKILL', '能源科普沙盘'],
     ['measuring', '评估中…'],
     ['Forecasting…', '预测中…'],
     ['Machines', '设备台数'],
@@ -230,13 +236,19 @@ test('原生 HUD 中文化字典：标题/标签/状态/动态模板 + 幂等', 
     [' t NH3/day, bottleneck ', ' 吨氨/天 · 瓶颈 '],
     ['last 57 min', '最近 57 分钟'],
     ['last 4 h', '最近 4 小时'],
-    ['day 3 · 14:20 · shift A', '第 3 天 · 14:20 · 班次 A'],
+    // Issue #19：班次改为日间 / 夜间（06:00–18:59 日间）
+    ['day 3 · 14:20 · shift A', '第 3 天 · 14:20 · 日间'],
+    ['day 3 · 06:00 · shift A', '第 3 天 · 06:00 · 日间'],
+    ['day 3 · 18:59 · shift C', '第 3 天 · 18:59 · 日间'],
+    ['day 3 · 19:00 · shift C', '第 3 天 · 19:00 · 夜间'],
+    ['day 3 · 03:20 · shift C', '第 3 天 · 03:20 · 夜间'],
     ['14:20 · paused', '14:20 · 已暂停'],
     ['87 % busy · 2 % down · 20 machines', '运行 87 % · 停机 2 % · 20 台'],
     ['12.3 s', '12.3 秒'],
     ['0.6 h', '0.6 小时'],
     ['MTBF 2,000 h · MTTR 2,160 min · failures so far 0', '平均无故障 2,000 h · 平均修复 2,160 min · 累计故障 0 次'],
-    ['yield 99.0 % · scrapped 4', '良率 99.0 % · 报废 4 件'],
+    // Issue #19：良率 / 报废 → 收率 / 工艺损耗
+    ['yield 99.0 % · scrapped 4', '收率 99.0 % · 工艺损耗 4 单元'],
     ['tank · batch 2', '塔罐 · 批量 2'],
     ['tank · 3 units inside each', '塔罐 · 每台容 3 件'],
     ['tank · batch 2 · 3 units inside each', '塔罐 · 批量 2 · 每台容 3 件'],
@@ -250,12 +262,98 @@ test('原生 HUD 中文化字典：标题/标签/状态/动态模板 + 幂等', 
   for (const keep of ['120', '87 %', 't NH3', '源网荷储实时监控', 'MW', '2x']) {
     assert.equal(T(keep), keep, `「${keep}」不应被改写`)
   }
-  for (const text of ['Throughput', 'day 3 · 14:20 · shift A', ' t NH3/day, bottleneck ', 'CEIL(120 t NH3/day x 375 s / (86400 s x 0.85)) = 2']) {
+  for (const text of ['Throughput', 'day 3 · 14:20 · shift A', 'day 3 · 03:20 · shift C', ' t NH3/day, bottleneck ', 'CEIL(120 t NH3/day x 375 s / (86400 s x 0.85)) = 2']) {
     const once = T(text)
     assert.equal(T(once), once, `「${text}」翻译不幂等：${once}`)
   }
   assert.equal(T(''), '')
   assert.equal(T(null), null)
+})
+
+/* ------------------------------------------------------------------ 4b */
+test('Issue #19 工位活跃度：wind_gen / solar_gen / bess_grid 由能量引擎驱动', () => {
+  const H = hud()
+  assert.equal(typeof H.buildStationUtilization, 'function', '必须导出 buildStationUtilization（纯函数）')
+
+  const params = {
+    windInstalledMW: 120, solarInstalledMW: 66.7,
+    bessChargeMaxMW: 40, bessDischargeMaxMW: 40,
+    maxGridExportMW: 60, maxGridImportMW: 50,
+  }
+  const assertUtil = (util, where) => {
+    for (const id of ['wind_gen', 'solar_gen', 'bess_grid']) {
+      const u = util[id]
+      assert.ok(u, `${where}: 缺少 ${id}`)
+      for (const k of ['busy', 'blocked', 'starved', 'down']) {
+        assert.ok(Number.isFinite(u[k]) && u[k] >= 0 && u[k] <= 1, `${where}.${id}.${k} 越界：${u[k]}`)
+      }
+      assert.match(u.u, /^\d+%$/, `${where}.${id} 百分比文本非法：${u.u}`)
+      assert.ok(typeof u.title === 'string' && u.title.length > 0, `${where}.${id} 缺少 title`)
+      // 源/网工位不再出现假阻塞：橙条只允许出现在风电行的弃风弃光
+      if (id !== 'wind_gen') assert.equal(u.blocked, 0, `${where}.${id} 不应有阻塞橙条`)
+    }
+    return util
+  }
+
+  // 夜间无风：三行全部 0%，光伏明确「休眠」，不留任何假阻塞
+  const night = assertUtil(H.buildStationUtilization({
+    windMW: 0, solarMW: 0, curtailmentMW: 0,
+    bessChargeMW: 0, bessDischargeMW: 0, gridExportMW: 0, gridImportMW: 0,
+  }, params), '夜间')
+  for (const id of ['wind_gen', 'solar_gen', 'bess_grid']) {
+    assert.equal(night[id].u, '0%', `夜间 ${id} 应为 0%`)
+    assert.equal(night[id].busy, 0, `夜间 ${id} 绿条应清零`)
+  }
+  assert.ok(night.solar_gen.title.includes('夜间休眠'), `夜间光伏应标注休眠：${night.solar_gen.title}`)
+
+  // 白天：绿条 = 实际出力 / 装机；储能升压站取储能功率与并网潮流的较大占比
+  const day = assertUtil(H.buildStationUtilization({
+    windMW: 76.8, solarMW: 30.2, curtailmentMW: 0,
+    bessChargeMW: 12, bessDischargeMW: 0, gridExportMW: 0, gridImportMW: 8,
+  }, params), '白天')
+  assert.equal(day.wind_gen.u, '64%', '76.8 / 120 MW 应为 64%')
+  assert.equal(day.solar_gen.u, '45%', '30.2 / 66.7 MW 应为 45%')
+  assert.equal(day.bess_grid.u, '30%', 'max(12/40, 8/50) 应为 30%')
+  assert.ok(Math.abs(day.wind_gen.busy - 76.8 / 120) < 1e-4, '风电 busy 口径不符')
+
+  // 弃风弃光：只有 curtailmentMW > 0.5 才出现橙条，且绿条 + 橙条不超过 100 %
+  const curtail = assertUtil(H.buildStationUtilization({
+    windMW: 110, solarMW: 0, curtailmentMW: 20,
+    bessChargeMW: 0, bessDischargeMW: 0, gridExportMW: 35, gridImportMW: 0,
+  }, params), '弃电')
+  assert.ok(curtail.wind_gen.blocked > 0, '弃电时风电应有橙条')
+  assert.ok(curtail.wind_gen.busy + curtail.wind_gen.blocked <= 1 + 1e-9, '绿条 + 橙条不应超过 100%')
+  const tiny = assertUtil(H.buildStationUtilization({ windMW: 60, curtailmentMW: 0.4 }, params), '微弃电')
+  assert.equal(tiny.wind_gen.blocked, 0, '弃电 < 0.5 MW 不应画橙条')
+
+  // 缺参数 / 空快照：回落默认装机，绝不产生 NaN
+  const bare = assertUtil(H.buildStationUtilization(null, null), '空快照')
+  assert.equal(bare.wind_gen.u, '0%')
+  assert.equal(bare.solar_gen.u, '0%')
+  assert.equal(bare.bess_grid.u, '0%')
+  const noParams = assertUtil(H.buildStationUtilization({ windMW: 60, solarMW: 33.35, bessDischargeMW: 20 }, {}), '缺参数')
+  assert.equal(noParams.wind_gen.u, '50%', '默认风电装机 120 MW')
+  assert.equal(noParams.solar_gen.u, '50%', '默认光伏交流装机 66.7 MW')
+  assert.equal(noParams.bess_grid.u, '50%', '默认储能功率 40 MW')
+
+  // 真实引擎 24 h：每一帧都有限、口径与快照一致，夜间光伏恒为 0 %
+  const { spec, ctx } = env()
+  const engine = ctx.FactorySkill.SGLS.createSglsEngine(spec, { scenario: 'calm_night' })
+  let sawNightSolar = false
+  for (let i = 0; i < STEPS_PER_DAY; i += 1) {
+    const snap = engine.step((i + 1) * STEP_SEC)
+    const p = engine.getParameters()
+    const util = assertUtil(H.buildStationUtilization(snap, p), `calm_night#${i}`)
+    const windBusy = Math.min(1, Math.max(0, snap.windMW / p.windInstalledMW))
+    const solarBusy = snap.solarMW < 0.05 ? 0 : Math.min(1, snap.solarMW / p.solarInstalledMW)
+    assert.ok(Math.abs(util.wind_gen.busy - windBusy) < 1e-3, `#${i} 风电占比与快照不一致`)
+    assert.ok(Math.abs(util.solar_gen.busy - solarBusy) < 1e-3, `#${i} 光伏占比与快照不一致`)
+    if (snap.solarMW < 0.05) {
+      sawNightSolar = true
+      assert.equal(util.solar_gen.u, '0%', `#${i} 夜间光伏应显示 0%`)
+    }
+  }
+  assert.ok(sawNightSolar, 'calm_night 应至少出现一次光伏休眠帧')
 })
 
 /* ------------------------------------------------------------------ 5 */

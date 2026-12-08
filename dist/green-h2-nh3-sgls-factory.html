@@ -678,6 +678,21 @@ body.fs-film .sgls-live { animation: none !important; }
  * 标题保持完整。 */
 .sgls-head { flex-wrap: wrap; row-gap: 5px; }
 .sgls-title { flex: 0 0 auto; }
+
+/* ---------------------------------------------------------------------------
+ * Issue #19 科普化视觉修复
+ *
+ * 1. 顶部居中的 .fs-prompt 是 factory-skill 学 Fig 做的伪 AI 输入框
+ *    （"> 源网荷储一体化…… ↑"），静态展示时会让人以为是可交互的提问框。
+ *    默认隐藏，只有 URL 带 ?intro=1（播放开场打字动画）时才由 src/hud-sgls.js
+ *    给 body 挂 .sgls-intro 显示出来。
+ * 2. 左上角水印 "Factory skill" 的中文化在 src/hud-sgls.js 的 EXACT_ZH 里，
+ *    这里不动。
+ * ------------------------------------------------------------------------- */
+
+body:not(.sgls-intro) .fs-prompt { display: none; }
+
+body.sgls-intro .fs-prompt { display: flex; }
 </style>
 <style>/* ---------------------------------------------------------------------------
  * src/controls-sgls.css —— Issue #14 源网荷储参数调控面板
@@ -989,6 +1004,101 @@ body.fs-film .sgls-ctl-range::-webkit-slider-thumb { transition: none !important
   .sgls-ctl-toggle,
   .sgls-ctl-caret,
   .sgls-ctl-range::-webkit-slider-thumb { transition: none !important; }
+}
+</style>
+<style>.sgls-tour [hidden] { display: none; }
+
+.sgls-tour-bottom {
+  position: fixed;
+  z-index: 4;
+  inset: auto 12px 8px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+  font-family: var(--fs-sans, system-ui, sans-serif);
+}
+
+.sgls-tour-card,
+.sgls-tour-controls,
+.sgls-tour-energy {
+  color: #f2faf6;
+  background: rgba(18, 37, 34, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 6px 20px rgba(12, 30, 26, 0.22);
+}
+
+.sgls-tour-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  pointer-events: auto;
+}
+
+.sgls-tour-controls button {
+  padding: 5px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  font: 600 12px/1.2 var(--fs-sans, system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.sgls-tour-controls button:hover:not(:disabled),
+.sgls-tour-controls button[aria-pressed="true"] { background: #35574d; }
+.sgls-tour-controls button:focus-visible { outline: 2px solid #abe3c1; outline-offset: -2px; }
+.sgls-tour-controls button:disabled { opacity: 0.45; cursor: default; }
+
+.sgls-tour-card {
+  box-sizing: border-box;
+  width: min(620px, 100%);
+  padding: 11px 16px;
+  border-radius: 12px;
+  pointer-events: auto;
+}
+
+.sgls-tour-card h2 { margin: 0; font-size: clamp(15px, 2vw, 21px); line-height: 1.3; }
+.sgls-tour-card p { margin: 4px 0; font-size: clamp(12px, 1.5vw, 15px); line-height: 1.5; }
+.sgls-tour-card strong { color: #abe3c1; font-size: clamp(12px, 1.5vw, 15px); font-variant-numeric: tabular-nums; }
+
+/* Keep active captions above the speed controls in the engineering view. */
+body:not(.sgls-video-mode) .sgls-tour-bottom:has(.sgls-tour-card:not([hidden])) { bottom: 78px; }
+body:not(.sgls-video-mode) .sgls-tour-controls { min-height: 24px; box-sizing: border-box; }
+
+.sgls-tour-energy {
+  position: fixed;
+  z-index: 4;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 8px 14px;
+  border-radius: 18px;
+  white-space: nowrap;
+  overflow-x: auto;
+  font: 600 clamp(12px, 1.3vw, 16px)/1.35 var(--fs-sans, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+
+.sgls-video-mode .fs-panel,
+.sgls-video-mode #sgls-hud,
+.sgls-video-mode #sgls-monitor,
+.sgls-video-mode .fs-frame,
+.sgls-video-mode .fs-prompt,
+.sgls-video-mode .fs-speed,
+.sgls-video-mode.fs-film .sgls-tour-controls { display: none; }
+
+.sgls-video-mode .sgls-tour-bottom { bottom: 14px; }
+.sgls-video-mode .sgls-tour-card { width: min(760px, 100%); text-align: center; }
+
+@media (max-width: 480px) {
+  .sgls-tour-controls button { padding-inline: 4px; font-size: 11px; }
+  .sgls-tour-energy { top: 8px; }
 }
 </style>
 </head>
@@ -10967,6 +11077,7 @@ void main() {
       this.t = 0
       this.vis = new Map()
       this.edges = {}
+      this.openAir = plan.spec.openAir === true
       this.st = {}
       this.build()
     }
@@ -11044,14 +11155,14 @@ void main() {
       S.inPort = V(-W / 2, y, S.zs)
       S.outPort = V(W / 2, y, S.zs)
       const conv = K.group(g)
-      if (!I.inline) K.conveyor(conv, [V(-W / 2, 0, S.zs), V(W / 2, 0, S.zs)], { y, color: '#5a6a73' })
+      if (!this.openAir && !I.inline) K.conveyor(conv, [V(-W / 2, 0, S.zs), V(W / 2, 0, S.zs)], { y, color: '#5a6a73' })
       // join stations: one inlet per input, spread along z
       const ins = s.after.length ? s.after : ['$src']
       ins.forEach((p, i) => {
         const dz = ins.length > 1 ? (i - (ins.length - 1) / 2) * 1.4 : 0
         const port = V(-W / 2 - 0.0, y, S.zs + dz)
         S.ports[p] = port
-        if (dz) K.conveyor(conv, [V(-W / 2 - 0.0, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs)], { y })
+        if (!this.openAir && dz) K.conveyor(conv, [V(-W / 2 - 0.0, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs)], { y })
       })
       // scrap bin for stations that reject
       if (s.yield < 1) {
@@ -11082,22 +11193,24 @@ void main() {
       m.side = sl.side
       m.zLane = sl.z
       wrap.add(m.g)
-      const conv = K.group(wrap)
-      if (I.inline) {
-        const ent = V(sl.x + m.entry.x, y, sl.z), exi = V(sl.x + m.exit.x, y, sl.z)
-        if (Math.abs(sl.z - S.zs) > 0.01) {
-          K.conveyor(conv, [V(-W / 2, 0, S.zs), V(-W / 2 + 0.7, 0, S.zs), V(-W / 2 + 0.7, 0, sl.z), V(ent.x, 0, sl.z)], { y })
-          K.conveyor(conv, [V(exi.x, 0, sl.z), V(W / 2 - 0.7, 0, sl.z), V(W / 2 - 0.7, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+      if (!this.openAir) {
+        const conv = K.group(wrap)
+        if (I.inline) {
+          const ent = V(sl.x + m.entry.x, y, sl.z), exi = V(sl.x + m.exit.x, y, sl.z)
+          if (Math.abs(sl.z - S.zs) > 0.01) {
+            K.conveyor(conv, [V(-W / 2, 0, S.zs), V(-W / 2 + 0.7, 0, S.zs), V(-W / 2 + 0.7, 0, sl.z), V(ent.x, 0, sl.z)], { y })
+            K.conveyor(conv, [V(exi.x, 0, sl.z), V(W / 2 - 0.7, 0, sl.z), V(W / 2 - 0.7, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          } else {
+            K.conveyor(conv, [V(-W / 2, 0, S.zs), V(ent.x, 0, S.zs)], { y })
+            K.conveyor(conv, [V(exi.x, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          }
         } else {
-          K.conveyor(conv, [V(-W / 2, 0, S.zs), V(ent.x, 0, S.zs)], { y })
-          K.conveyor(conv, [V(exi.x, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          const ent = this._entryLocal(m)
+          K.box(conv, 0.5, 0.05, Math.abs(ent.z - S.zs), K.paint('#8b949b', 0.5, 0.3), ent.x, y - 0.05, (ent.z + S.zs) / 2, { r: 0.01 })
+          for (const sz of [0.3, 0.7]) K.box(conv, 0.05, y - 0.05, 0.05, K.paint('#3a3f44', 0.6), ent.x, 0, S.zs + (ent.z - S.zs) * sz, { r: 0 })
         }
-      } else {
-        const ent = this._entryLocal(m)
-        K.box(conv, 0.5, 0.05, Math.abs(ent.z - S.zs), K.paint('#8b949b', 0.5, 0.3), ent.x, y - 0.05, (ent.z + S.zs) / 2, { r: 0.01 })
-        for (const sz of [0.3, 0.7]) K.box(conv, 0.05, y - 0.05, 0.05, K.paint('#3a3f44', 0.6), ent.x, 0, S.zs + (ent.z - S.zs) * sz, { r: 0 })
+        K.freeze(conv)
       }
-      K.freeze(conv)
       m.wrap = wrap
       m.pop = pop ? 0 : 1
       S.machines[k] = m
@@ -11184,7 +11297,7 @@ void main() {
         pts = [p0, V(ex, BELT_Y, p0.z), V(ex, BELT_Y, p4.z), p4]
       }
       const route = new Route(pts)
-      const g = K.conveyor(this.root, pts.map((p) => V(p.x, 0, p.z)), { y: BELT_Y, color: '#4f5d66' })
+      const g = this.openAir ? K.group(this.root) : K.conveyor(this.root, pts.map((p) => V(p.x, 0, p.z)), { y: BELT_Y, color: '#4f5d66' })
       K.freeze(g)
       const cap = this.plan.byId[b].buffer
       this.edges[a + '>' + b] = { route, g, cap, from: a, to: b, sp: Math.min(0.95, Math.max(0.45, route.len / Math.max(1, Math.min(cap, 14)))) }
@@ -11195,6 +11308,8 @@ void main() {
       const p0 = p4.clone().add(V(-3.2 * S.dir, 0, 0))
       const route = new Route([p0, p4])
       const g = K.group(this.root)
+      this.edges['$src>' + id] = { route, g, cap: 99, from: '$src', to: id, sp: 0.8, feeder: true }
+      if (this.openAir) return
       // a pallet of raw material at the start of the feeder
       const pal = K.group(g, p0.x - 0.8 * S.dir, 0, p0.z)
       K.pallet(pal, 0, 0, 0)
@@ -11205,7 +11320,6 @@ void main() {
       for (let i = 0; i < 4; i++) for (let k = 0; k < 2; k++) { const pm = new T.Mesh(geo, m); pm.position.set(-0.28 + (i % 2) * 0.56, 0.14 + k * 0.4, -0.28 + Math.floor(i / 2) * 0.56); pm.scale.setScalar(0.8); pm.castShadow = true; pal.add(pm) }
       K.conveyor(g, [V(p0.x, 0, p0.z), V(p4.x, 0, p4.z)], { y: BELT_Y })
       K.freeze(g)
-      this.edges['$src>' + id] = { route, g, cap: 99, from: '$src', to: id, sp: 0.8, feeder: true }
       S.rawAt = V(pal.position.x, 0, pal.position.z)
     }
 
@@ -11217,13 +11331,12 @@ void main() {
         xs.push(I.x - I.W / 2, I.x + I.W / 2)
         zs.push(I.z - I.D / 2, I.z + I.D / 2)
       }
-      for (const e of Object.values(this.edges)) for (const p of e.route.p) { xs.push(p.x); zs.push(p.z) }
+      if (!this.openAir) for (const e of Object.values(this.edges)) for (const p of e.route.p) { xs.push(p.x); zs.push(p.z) }
       this.lineBounds = { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) }
       const pad = 3
       const b = (this.bounds = { x0: Math.min(...xs) - pad - 3.5, x1: Math.max(...xs) + pad + 3, z0: Math.min(...zs) - pad - 1, z1: Math.max(...zs) + pad + 2.6 })
       const W = b.x1 - b.x0, D = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2
       const g = (this.hall = K.group(this.root))
-      const wallH = 7.5
       // floor
       const floorTex = K.noiseTex('#959a96', 20, 256, 1)
       floorTex.repeat.set(W / 9, D / 9)
@@ -11242,76 +11355,81 @@ void main() {
       const tape = K.paint('#e3b23c', 0.6)
       K.box(g, W - 2, 0.01, 0.1, tape, cx, 0.004, b.z1 - 2.4, { r: 0 })
       K.box(g, W - 2, 0.01, 0.1, tape, cx, 0.004, b.z1 - 0.8, { r: 0 })
-      // walls: back and left full height with windows; right and front cut low (section)
-      const wallM = K.paint('#ece5d6', 0.75)
-      const cutM = K.paint('#b65f3c', 0.7)
       const trim = K.paint('#3d4a52', 0.5)
-      const winM = new T.MeshStandardMaterial({ color: '#b9d3dd', roughness: 0.08, metalness: 0.2, emissive: '#cfe6ef', emissiveIntensity: 0.25 })
-      const t = 0.35
-      // back wall with a ribbon of windows and two dock doors at the left
-      K.box(g, W, wallH, t, wallM, cx, 0, b.z0 - t / 2, { r: 0.02 })
-      for (let x = b.x0 + 2; x < b.x1 - 2.5; x += 3.2) K.box(g, 2.4, 1.3, 0.06, winM, x + 1.2, 4.6, b.z0 + 0.02, { r: 0 }).castShadow = false
-      K.box(g, W, 0.25, t + 0.06, trim, cx, wallH, b.z0 - t / 2, { r: 0.02 })
-      for (let x = b.x0 + 3; x < b.x1; x += 9) {
-        K.box(g, 0.45, wallH, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z0 + 0.25, { r: 0.02 })
-        K.box(g, 0.6, 0.5, 0.2, K.paint('#d2cdc0', 0.6), x, 0, b.z0 + 0.35, { r: 0.02 })
+      if (!this.openAir) {
+        // walls: back and left full height with windows; right and front cut low (section)
+        const wallH = 7.5
+        const wallM = K.paint('#ece5d6', 0.75)
+        const cutM = K.paint('#b65f3c', 0.7)
+        const winM = new T.MeshStandardMaterial({ color: '#b9d3dd', roughness: 0.08, metalness: 0.2, emissive: '#cfe6ef', emissiveIntensity: 0.25 })
+        const t = 0.35
+        // back wall with a ribbon of windows and two dock doors at the left
+        K.box(g, W, wallH, t, wallM, cx, 0, b.z0 - t / 2, { r: 0.02 })
+        for (let x = b.x0 + 2; x < b.x1 - 2.5; x += 3.2) K.box(g, 2.4, 1.3, 0.06, winM, x + 1.2, 4.6, b.z0 + 0.02, { r: 0 }).castShadow = false
+        K.box(g, W, 0.25, t + 0.06, trim, cx, wallH, b.z0 - t / 2, { r: 0.02 })
+        for (let x = b.x0 + 3; x < b.x1; x += 9) {
+          K.box(g, 0.45, wallH, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z0 + 0.25, { r: 0.02 })
+          K.box(g, 0.6, 0.5, 0.2, K.paint('#d2cdc0', 0.6), x, 0, b.z0 + 0.35, { r: 0.02 })
+        }
+        // left wall
+        K.box(g, t, wallH, D + t, wallM, b.x0 - t / 2, 0, cz - t / 2, { r: 0.02 })
+        K.box(g, t + 0.06, 0.25, D + t, trim, b.x0 - t / 2, wallH, cz - t / 2, { r: 0.02 })
+        for (let z = b.z0 + 3; z < b.z1 - 3; z += 5) {
+          // roller doors on the left wall: receiving
+          K.box(g, 0.08, 3.8, 3.4, K.paint('#9aa4ab', 0.45, 0.3), b.x0 + 0.05, 0, z + 1.6, { r: 0.02 })
+          for (let k = 0; k < 12; k++) K.box(g, 0.1, 0.03, 3.3, K.paint('#7d878e', 0.5, 0.3), b.x0 + 0.06, 0.3 + k * 0.3, z + 1.6, { r: 0 })
+          K.box(g, 0.2, 0.2, 3.7, K.paint(K.C.safety, 0.5), b.x0 + 0.1, 3.8, z + 1.6, { r: 0.02 })
+          break
+        }
+        // cut walls (front and right): wall stub with the cut face coloured like an architect's section
+        const cutH = 1.1
+        K.box(g, W + t, cutH, t, wallM, cx + t / 2, 0, b.z1 + t / 2, { r: 0.02 })
+        K.box(g, W + t, 0.02, t, cutM, cx + t / 2, cutH, b.z1 + t / 2, { r: 0 })
+        K.box(g, t, cutH, D, wallM, b.x1 + t / 2, 0, cz, { r: 0.02 })
+        K.box(g, t, 0.02, D, cutM, b.x1 + t / 2, cutH, cz, { r: 0 })
+        // columns cut at the same height along the front and right
+        for (let x = b.x0 + 3; x < b.x1; x += 9) K.box(g, 0.45, cutH + 0.25, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z1 + 0.1, { r: 0.02 })
+        // shipping dock opening on the right: gap in the stub wall and dock levellers
+        // receiving racks along the left wall, shipping lanes along the right
+        K.rack(g, b.x0 + 1.8, cz - D * 0.18, 2.6, 1.1, 3, 1.35, 0.8, 4).rotation.y = Math.PI / 2
+        K.rack(g, b.x0 + 1.8, cz + D * 0.18, 2.6, 1.1, 3, 1.35, 0.75, 5).rotation.y = Math.PI / 2
       }
-      // left wall
-      K.box(g, t, wallH, D + t, wallM, b.x0 - t / 2, 0, cz - t / 2, { r: 0.02 })
-      K.box(g, t + 0.06, 0.25, D + t, trim, b.x0 - t / 2, wallH, cz - t / 2, { r: 0.02 })
-      for (let z = b.z0 + 3; z < b.z1 - 3; z += 5) {
-        // roller doors on the left wall: receiving
-        K.box(g, 0.08, 3.8, 3.4, K.paint('#9aa4ab', 0.45, 0.3), b.x0 + 0.05, 0, z + 1.6, { r: 0.02 })
-        for (let k = 0; k < 12; k++) K.box(g, 0.1, 0.03, 3.3, K.paint('#7d878e', 0.5, 0.3), b.x0 + 0.06, 0.3 + k * 0.3, z + 1.6, { r: 0 })
-        K.box(g, 0.2, 0.2, 3.7, K.paint(K.C.safety, 0.5), b.x0 + 0.1, 3.8, z + 1.6, { r: 0.02 })
-        break
-      }
-      // cut walls (front and right): wall stub with the cut face coloured like an architect's section
-      const cutH = 1.1
-      K.box(g, W + t, cutH, t, wallM, cx + t / 2, 0, b.z1 + t / 2, { r: 0.02 })
-      K.box(g, W + t, 0.02, t, cutM, cx + t / 2, cutH, b.z1 + t / 2, { r: 0 })
-      K.box(g, t, cutH, D, wallM, b.x1 + t / 2, 0, cz, { r: 0.02 })
-      K.box(g, t, 0.02, D, cutM, b.x1 + t / 2, cutH, cz, { r: 0 })
-      // columns cut at the same height along the front and right
-      for (let x = b.x0 + 3; x < b.x1; x += 9) K.box(g, 0.45, cutH + 0.25, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z1 + 0.1, { r: 0.02 })
-      // shipping dock opening on the right: gap in the stub wall and dock levellers
-      // receiving racks along the left wall, shipping lanes along the right
-      K.rack(g, b.x0 + 1.8, cz - D * 0.18, 2.6, 1.1, 3, 1.35, 0.8, 4).rotation.y = Math.PI / 2
-      K.rack(g, b.x0 + 1.8, cz + D * 0.18, 2.6, 1.1, 3, 1.35, 0.75, 5).rotation.y = Math.PI / 2
       // shipping: pallets that fill as units ship
       const sink = this.st[this.plan.sink]
       const so = this._w(sink, sink.outPort)
       const shipX = Math.min(b.x1 - 2.4, so.x + 3.2 * sink.dir), shipZ = so.z
-      const ship = K.group(this.root, shipX, 0, shipZ)
       this.shipAt = V(shipX, 0.3, shipZ)
-      K.conveyor(this.root, [V(so.x, 0, so.z), V(shipX - 0.9 * Math.sign(shipX - so.x || 1), 0, so.z)], { y: BELT_Y })
-      this.shipPallets = []
-      for (let i = 0; i < 3; i++) {
-        const p = K.group(ship, 0.4 * Math.sign(shipX - so.x || 1), 0, (i - 1) * 1.5)
-        K.pallet(p, 0, 0, 0)
-        this.shipPallets.push(p)
-      }
-      this.shipBoxGeo = K.product(this.plan.spec.stages && this.plan.spec.stages[this.plan.byId[this.plan.sink].stage] || { shape: 'box', color: '#c49a63' })
-      this.shipBoxMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 })
-      this.shipFill = new T.InstancedMesh(this.shipBoxGeo, this.shipBoxMat, 3 * 16)
-      this.shipFill.castShadow = true
-      this.shipFill.count = 0
-      ship.add(this.shipFill)
-      // office corner at the back right: glass box, desks, people
-      const ox = b.x1 - 4.2, oz = b.z0 + 2.6
-      const office = K.group(g, ox, 0, oz)
-      K.box(office, 6.2, 0.15, 3.8, K.paint('#cfc6b4', 0.8), 0, 0, 0, { r: 0.02 })
-      K.box(office, 6.2, 2.8, 0.05, K.glass('#cfe3ea', 0.3), 0, 0.15, 1.9, { r: 0 }).castShadow = false
-      K.box(office, 0.05, 2.8, 3.8, K.glass('#cfe3ea', 0.3), -3.1, 0.15, 0, { r: 0 }).castShadow = false
-      K.box(office, 6.3, 0.12, 3.9, trim, 0, 2.95, 0, { r: 0.02 })
-      for (let i = 0; i < 3; i++) {
-        K.box(office, 1.4, 0.05, 0.7, K.paint('#efe9dc', 0.6), -1.9 + i * 1.9, 0.9, 0.2, { r: 0.01 })
-        K.box(office, 0.5, 0.32, 0.03, K.screenMat(i % 2 ? 'bars' : 'graph', '#9be7ff'), -1.9 + i * 1.9, 0.95, -0.05, { r: 0.005 }).castShadow = false
-        const p = K.person(office, { seed: 90 + i, vest: '#5d7fa6' })
-        p.g.position.set(-1.9 + i * 1.9, 0.15, 0.85)
-        p.g.rotation.y = Math.PI
-        p.pose('stand', 0)
-        this._officePeople = (this._officePeople || []).concat(p)
+      if (!this.openAir) {
+        const ship = K.group(this.root, shipX, 0, shipZ)
+        K.conveyor(this.root, [V(so.x, 0, so.z), V(shipX - 0.9 * Math.sign(shipX - so.x || 1), 0, so.z)], { y: BELT_Y })
+        this.shipPallets = []
+        for (let i = 0; i < 3; i++) {
+          const p = K.group(ship, 0.4 * Math.sign(shipX - so.x || 1), 0, (i - 1) * 1.5)
+          K.pallet(p, 0, 0, 0)
+          this.shipPallets.push(p)
+        }
+        this.shipBoxGeo = K.product(this.plan.spec.stages && this.plan.spec.stages[this.plan.byId[this.plan.sink].stage] || { shape: 'box', color: '#c49a63' })
+        this.shipBoxMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 })
+        this.shipFill = new T.InstancedMesh(this.shipBoxGeo, this.shipBoxMat, 3 * 16)
+        this.shipFill.castShadow = true
+        this.shipFill.count = 0
+        ship.add(this.shipFill)
+        // office corner at the back right: glass box, desks, people
+        const ox = b.x1 - 4.2, oz = b.z0 + 2.6
+        const office = K.group(g, ox, 0, oz)
+        K.box(office, 6.2, 0.15, 3.8, K.paint('#cfc6b4', 0.8), 0, 0, 0, { r: 0.02 })
+        K.box(office, 6.2, 2.8, 0.05, K.glass('#cfe3ea', 0.3), 0, 0.15, 1.9, { r: 0 }).castShadow = false
+        K.box(office, 0.05, 2.8, 3.8, K.glass('#cfe3ea', 0.3), -3.1, 0.15, 0, { r: 0 }).castShadow = false
+        K.box(office, 6.3, 0.12, 3.9, trim, 0, 2.95, 0, { r: 0.02 })
+        for (let i = 0; i < 3; i++) {
+          K.box(office, 1.4, 0.05, 0.7, K.paint('#efe9dc', 0.6), -1.9 + i * 1.9, 0.9, 0.2, { r: 0.01 })
+          K.box(office, 0.5, 0.32, 0.03, K.screenMat(i % 2 ? 'bars' : 'graph', '#9be7ff'), -1.9 + i * 1.9, 0.95, -0.05, { r: 0.005 }).castShadow = false
+          const p = K.person(office, { seed: 90 + i, vest: '#5d7fa6' })
+          p.g.position.set(-1.9 + i * 1.9, 0.15, 0.85)
+          p.g.rotation.y = Math.PI
+          p.pose('stand', 0)
+          this._officePeople = (this._officePeople || []).concat(p)
+        }
       }
       // yard, grass, base
       const yardM = K.paint('#7b7d7f', 0.9)
@@ -11336,21 +11454,23 @@ void main() {
       const line = K.paint('#f3efe4', 0.6)
       for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) K.box(g, 0.08, 0.01, 4.6, line, b.x0 + 1.5 + i * 2.8, 0.04, b.z1 + 5.6, { r: 0 })
       for (let i = 0; i < 4; i++) K.box(g, 3.0, 0.01, 0.1, line, b.x1 + 9, 0.04, b.z0 + 3 + i * 4.2, { r: 0 })
-      // trucks at the shipping doors, cars in the lot
       const r = FS.rng(5)
-      const trucks = Math.max(1, Math.min(3, Math.floor(D / 9)))
-      for (let i = 0; i < trucks; i++) {
-        const tr = K.truck(g, ['#3e6ea6', '#c7473a', '#2e7d83'][i % 3], ['#f2efe8', '#e7e2d6', '#dfe5e8'][i % 3])
-        tr.rotation.y = Math.PI
-        tr.position.set(b.x1 + 2.5 + 12.2, 0, b.z0 + 4.5 + i * 5.2)
-        tr.scale.setScalar(1)
-      }
-      const carCols = ['#c7473a', '#3e6ea6', '#e9e4d8', '#2b2e33', '#eab33b', '#6f8f7a', '#a7adb3']
-      for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) {
-        if (r() < 0.3) continue
-        const c = K.car(g, carCols[Math.floor(r() * carCols.length)])
-        c.rotation.y = Math.PI / 2
-        c.position.set(b.x0 + 2.9 + i * 2.8, 0, b.z1 + 5.6 + (r() - 0.5) * 0.2)
+      if (!this.openAir) {
+        // trucks at the shipping doors, cars in the lot
+        const trucks = Math.max(1, Math.min(3, Math.floor(D / 9)))
+        for (let i = 0; i < trucks; i++) {
+          const tr = K.truck(g, ['#3e6ea6', '#c7473a', '#2e7d83'][i % 3], ['#f2efe8', '#e7e2d6', '#dfe5e8'][i % 3])
+          tr.rotation.y = Math.PI
+          tr.position.set(b.x1 + 2.5 + 12.2, 0, b.z0 + 4.5 + i * 5.2)
+          tr.scale.setScalar(1)
+        }
+        const carCols = ['#c7473a', '#3e6ea6', '#e9e4d8', '#2b2e33', '#eab33b', '#6f8f7a', '#a7adb3']
+        for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) {
+          if (r() < 0.3) continue
+          const c = K.car(g, carCols[Math.floor(r() * carCols.length)])
+          c.rotation.y = Math.PI / 2
+          c.position.set(b.x0 + 2.9 + i * 2.8, 0, b.z1 + 5.6 + (r() - 0.5) * 0.2)
+        }
       }
       // trees along the front and the left, and a hedge line
       for (let i = 0; i < 14; i++) {
@@ -11360,29 +11480,31 @@ void main() {
       }
       for (let i = 0; i < 7; i++) K.tree(g, bx0 + 3 + r() * 6, b.z0 + (D * i) / 6 + r() * 2, 0.9 + r() * 0.5, Math.floor(r() * 4))
       for (let i = 0; i < 6; i++) K.tree(g, b.x0 + (W * i) / 5 + r() * 3, bz0 + 4 + r() * 3, 0.9 + r() * 0.6, Math.floor(r() * 4))
-      // a sign by the entrance with the factory name
-      const sc = document.createElement('canvas')
-      sc.width = 1024; sc.height = 256
-      const sx = sc.getContext('2d')
-      sx.fillStyle = '#26282b'
-      sx.fillRect(0, 0, 1024, 256)
-      sx.fillStyle = '#f4efe4'
-      sx.font = '700 92px ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif'
-      sx.textBaseline = 'middle'
-      sx.fillText((this.plan.spec.sign || this.plan.spec.title || 'Factory').toUpperCase().slice(0, 18), 40, 110)
-      sx.font = '500 44px ui-monospace, Menlo, monospace'
-      sx.fillStyle = '#e3b23c'
-      sx.fillText((this.plan.spec.signSub || FS.fmt(this.plan.perDay) + ' ' + (this.plan.spec.product.unit || 'units') + ' / day').toUpperCase(), 44, 200)
-      const st = new T.CanvasTexture(sc)
-      st.colorSpace = T.SRGBColorSpace
-      st.anisotropy = 8
-      const sign = K.group(g, b.x0 + W * 0.7, 0, b.z1 + 3.2)
-      K.box(sign, 0.15, 1.2, 0.15, trim, -2.2, 0, 0)
-      K.box(sign, 0.15, 1.2, 0.15, trim, 2.2, 0, 0)
-      const sm = new T.Mesh(new T.BoxGeometry(5.2, 1.3, 0.2), [trim, trim, trim, trim, new T.MeshStandardMaterial({ map: st, roughness: 0.5 }), trim])
-      sm.position.set(0, 1.85, 0)
-      sm.castShadow = true
-      sign.add(sm)
+      if (!this.openAir) {
+        // a sign by the entrance with the factory name
+        const sc = document.createElement('canvas')
+        sc.width = 1024; sc.height = 256
+        const sx = sc.getContext('2d')
+        sx.fillStyle = '#26282b'
+        sx.fillRect(0, 0, 1024, 256)
+        sx.fillStyle = '#f4efe4'
+        sx.font = '700 92px ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif'
+        sx.textBaseline = 'middle'
+        sx.fillText((this.plan.spec.sign || this.plan.spec.title || 'Factory').toUpperCase().slice(0, 18), 40, 110)
+        sx.font = '500 44px ui-monospace, Menlo, monospace'
+        sx.fillStyle = '#e3b23c'
+        sx.fillText((this.plan.spec.signSub || FS.fmt(this.plan.perDay) + ' ' + (this.plan.spec.product.unit || 'units') + ' / day').toUpperCase(), 44, 200)
+        const st = new T.CanvasTexture(sc)
+        st.colorSpace = T.SRGBColorSpace
+        st.anisotropy = 8
+        const sign = K.group(g, b.x0 + W * 0.7, 0, b.z1 + 3.2)
+        K.box(sign, 0.15, 1.2, 0.15, trim, -2.2, 0, 0)
+        K.box(sign, 0.15, 1.2, 0.15, trim, 2.2, 0, 0)
+        const sm = new T.Mesh(new T.BoxGeometry(5.2, 1.3, 0.2), [trim, trim, trim, trim, new T.MeshStandardMaterial({ map: st, roughness: 0.5 }), trim])
+        sm.position.set(0, 1.85, 0)
+        sm.castShadow = true
+        sign.add(sm)
+      }
       K.freeze(g)
       // the table under the diorama
       const table = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshStandardMaterial({ color: this.look.tableColor || '#d9d1c2', roughness: 0.92 }))
@@ -11396,6 +11518,7 @@ void main() {
 
     /* ---- clutter that makes a hall read as a working floor: pallets, racks, carts, drums */
     _props() {
+      if (this.openAir) return
       const b = this.bounds
       const occ = []
       for (const S of Object.values(this.st)) occ.push([S.I.x - S.I.W / 2 - 1.2, S.I.x + S.I.W / 2 + 1.2, S.I.z - S.I.D / 2 - 1.2, S.I.z + S.I.D / 2 + 1.2])
@@ -11465,6 +11588,8 @@ void main() {
     _people() {
       const b = this.bounds
       this.walkers = []
+      this.lifts = []
+      this.amrs = []
       const r = FS.rng(21)
       // operators beside side machines, one per two machines
       for (const S of Object.values(this.st)) {
@@ -11482,12 +11607,12 @@ void main() {
         }
       }
       // walkers on the front walkway
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (this.openAir ? 2 : 4); i++) {
         const p = K.person(this.root, { seed: 300 + i })
         this.walkers.push({ p, kind: 'walk', z: b.z1 - 1.6 + (r() - 0.5) * 0.5, x0: b.x0 + 2, x1: b.x1 - 2, u: r(), v: 0.035 + r() * 0.02, dir: r() < 0.5 ? 1 : -1 })
       }
       // forklifts between the receiving racks and the raw feeders
-      this.lifts = []
+      if (this.openAir) return
       const srcs = Object.values(this.st).filter((S) => S.rawAt)
       for (let i = 0; i < Math.min(2, srcs.length + 1); i++) {
         const f = K.forklift(this.root, i ? K.C.yellow : K.C.orange)
@@ -11495,7 +11620,6 @@ void main() {
         this.lifts.push({ f, a: V(b.x0 + 4.2, 0, S ? S.rawAt.z + (i ? 1.5 : -1.5) : 0), b: S ? S.rawAt.clone().add(V(-1.8, 0, i ? 1.6 : -1.6)) : V(0, 0, 0), u: i * 0.5 })
       }
       // AMRs on a loop around the line
-      this.amrs = []
       const loop = new Route([V(b.x0 + 4, 0, b.z1 - 3.3), V(b.x1 - 4, 0, b.z1 - 3.3), V(b.x1 - 4, 0, b.z0 + 2.4), V(b.x0 + 4, 0, b.z0 + 2.4), V(b.x0 + 4, 0, b.z1 - 3.3)])
       this.amrLoop = loop
       for (let i = 0; i < 3; i++) {
@@ -11675,6 +11799,7 @@ void main() {
       }
       for (const id of dead) this.vis.delete(id)
       for (const im of Object.values(this.stageMesh)) im.instanceMatrix.needsUpdate = true
+      if (!this.shipFill) return
       // shipping pallets fill up and get taken away
       const shipped = this._shipped || 0
       const per = 12
@@ -11945,9 +12070,6 @@ void main() {
    * 全景相机取景（Issue #16）
    * ------------------------------------------------------------------ */
 
-  /** 场内最高设备的包络高度：风机塔筒 + 机舱 ≈ 9 m，厂房墙 7.5 m，取 10 m 做安全余量。 */
-  const SCENE_HEIGHT = 10
-
   /**
    * 左右 HUD 面板 + 顶部提示条 + 底部速度条在视口里占掉的像素。
    * 面板本身是固定像素宽（src/hud-sgls.css / runtime/hud.css），这里只在极窄视口下
@@ -12191,8 +12313,7 @@ void main() {
       powerLines: [],
       pipeRacks: [],
       externalBuildings: [],
-      decor: { turbines: [], solar: [], bess: [] },
-      counts: { powerLines: 0, pipeRacks: 0, externalBuildings: 0, decorTurbines: 0, decorSolar: 0, decorBess: 0 },
+      counts: { powerLines: 0, pipeRacks: 0, externalBuildings: 0 },
       framing: null,
       windowLevel: 0.22,
       t: 0,
@@ -12225,22 +12346,12 @@ void main() {
     const NH3 = boxes.nh3_storage || null
     const EXP = boxes.outbound_export || null
 
-    // 沙盘底盘上的三圈草坪（左 / 后 / 右），全部向内收 2.2 m 留出沙盘边缘
-    const leftRing = {
-      x0: base.x0 + 2.2, x1: b.x0 - 2.2,
-      z0: base.z0 + 2.2, z1: base.z1 - 2.2,
-    }
-    const backRing = {
-      x0: base.x0 + 2.2, x1: base.x1 - 2.2,
-      z0: base.z0 + 2.2, z1: b.z0 - 2.2,
-    }
-
     /* -------------------------------------------------------------- 1. 室内地坪功能分区色带 */
     try {
       const bands = []
       const bandG = K.group(root)
       const selfBoxes = stationBoxes(world)
-      const obstacles = edgeObstacles(world)
+      const obstacles = world.openAir ? [] : edgeObstacles(world)
       const hallRect = { x0: b.x0 + 0.3, x1: b.x1 - 0.3, z0: b.z0 + 0.3, z1: b.z1 - 0.3 }
       const mats = {
         wind: K.paint(PAL.grass, 0.75, 0.02),
@@ -12277,103 +12388,11 @@ void main() {
       warn(e)
     }
 
-    /* -------------------------------------------------------------- 2. 源网储户外景观区 */
-    let windPad = null, solarPad = null, bessPad = null
-    try {
-      // 风电绿地垫层：底盘左环，z 对齐 wind_gen 真实包围盒
-      if (W && leftRing.x1 - leftRing.x0 > 6 && leftRing.z1 - leftRing.z0 > 14) {
-        windPad = {
-          x0: leftRing.x0, x1: leftRing.x1,
-          z0: clampNum(W.z0 - 3, leftRing.z0, leftRing.z1 - 14),
-          z1: clampNum(W.z1 + 3, leftRing.z0 + 14, leftRing.z1),
-        }
-        const mat = groundMaterial(PAL.grass, 16, windPad.x1 - windPad.x0, windPad.z1 - windPad.z0)
-        const inner = groundMaterial(PAL.gravelDark, 14, 8, 8)
-        padWithFence(root, windPad, mat, { inner })
-        // 微缩装饰风机小阵（2 × 2，按垫层尺寸自适应）
-        const cols = 2, rows = 2
-        const scale = 0.62
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const fx = cols === 1 ? (windPad.x0 + windPad.x1) / 2 : windPad.x0 + 3.2 + (windPad.x1 - windPad.x0 - 6.4) * (c / (cols - 1))
-            const fz = rows === 1 ? (windPad.z0 + windPad.z1) / 2 : windPad.z0 + 4.2 + (windPad.z1 - windPad.z0 - 8.4) * (r / (rows - 1))
-            const m = K.build('wind_turbine', { color: PAL.body, accent: '#3f9a8f', seed: 500 + r * 2 + c })
-            m.g.position.set(fx, 0.07, fz)
-            m.g.scale.setScalar(scale)
-            m.g.rotation.y = (r + c) % 2 ? 0.45 : -0.35
-            overlay.decor.turbines.push(m)
-          }
-        }
-        // 集电升压小箱变
-        const kiosk = K.group(root, (windPad.x0 + windPad.x1) / 2, 0.07, windPad.z1 - 2.0)
-        K.box(kiosk, 1.6, 1.1, 1.1, K.paint(PAL.body2, 0.6), 0, 0, 0, { r: 0.03 })
-        K.box(kiosk, 1.7, 0.08, 1.2, K.paint(PAL.graphite, 0.6), 0, 1.1, 0, { r: 0.02 })
-        try { K.freeze(kiosk) } catch (e) { warn(e) }
-      }
-      // 光伏灰碎石区：底盘后环，x 对齐 solar_gen 真实包围盒
-      if (S && backRing.z1 - backRing.z0 > 6) {
-        const half = 2.0
-        solarPad = clampRect({ x0: S.x0 - half, x1: S.x1 + half, z0: backRing.z0, z1: backRing.z1 }, backRing)
-        if (solarPad) {
-          const mat = groundMaterial(PAL.gravel, 20, solarPad.x1 - solarPad.x0, solarPad.z1 - solarPad.z0)
-          padWithFence(root, solarPad, mat, {})
-          const cols = 4, rows = 2
-          const scale = 0.55
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const ax = solarPad.x0 + 3.0 + (solarPad.x1 - solarPad.x0 - 6.0) * (cols === 1 ? 0.5 : c / (cols - 1))
-              const az = solarPad.z0 + 2.8 + (solarPad.z1 - solarPad.z0 - 5.6) * (rows === 1 ? 0.5 : r / (rows - 1))
-              const m = K.build('solar_array', { color: '#2f5f8a', accent: '#eab33b', seed: 620 + r * 4 + c })
-              m.g.position.set(ax, 0.07, az)
-              m.g.scale.setScalar(scale)
-              m.g.rotation.y = Math.PI
-              overlay.decor.solar.push(m)
-            }
-          }
-        }
-      }
-      // 储能 / 升压安全黄线区：底盘左环靠前，独立 bess_container 方阵
-      const bessTop = windPad ? windPad.z1 + 2.2 : leftRing.z0 + 2
-      if (BESS && leftRing.z1 - bessTop > 10 && leftRing.x1 - leftRing.x0 > 6) {
-        // 前端留出 8 m 草坪，避开沙盘前沿那排装饰树
-        const bessBottom = Math.min(leftRing.z1, b.z1 + 16)
-        bessPad = clampRect({ x0: leftRing.x0, x1: leftRing.x1, z0: bessTop, z1: bessBottom }, leftRing)
-        if (bessPad) {
-          const mat = groundMaterial(PAL.concrete, 12, bessPad.x1 - bessPad.x0, bessPad.z1 - bessPad.z0)
-          padWithFence(root, bessPad, mat, {})
-          // 安全黄线（铺在混凝土面层上）
-          const line = K.paint(PAL.hazard, 0.5, 0.05)
-          const lw = 0.18
-          K.box(root, bessPad.x1 - bessPad.x0 - 2.0, 0.012, lw, line, (bessPad.x0 + bessPad.x1) / 2, 0.075, bessPad.z0 + 1.0, { r: 0 })
-          K.box(root, bessPad.x1 - bessPad.x0 - 2.0, 0.012, lw, line, (bessPad.x0 + bessPad.x1) / 2, 0.075, bessPad.z1 - 1.0, { r: 0 })
-          K.box(root, lw, 0.012, bessPad.z1 - bessPad.z0 - 2.0, line, bessPad.x0 + 1.0, 0.075, (bessPad.z0 + bessPad.z1) / 2, { r: 0 })
-          K.box(root, lw, 0.012, bessPad.z1 - bessPad.z0 - 2.0, line, bessPad.x1 - 1.0, 0.075, (bessPad.z0 + bessPad.z1) / 2, { r: 0 })
-          // 3 座预制舱（2 + 1 布置）
-          const spots = [
-            { x: bessPad.x0 + 4.2, z: bessPad.z0 + 5.0, ry: Math.PI / 2 },
-            { x: bessPad.x0 + 4.2, z: bessPad.z0 + 9.6, ry: Math.PI / 2 },
-            { x: bessPad.x0 + 8.4, z: bessPad.z1 - 6.0, ry: 0 },
-          ]
-          for (let i = 0; i < spots.length; i++) {
-            const sp = spots[i]
-            const m = K.build('bess_container', { color: PAL.body, accent: '#3f9a8f', seed: 720 + i })
-            m.g.position.set(sp.x, 0.07, sp.z)
-            m.g.scale.setScalar(0.58)
-            m.g.rotation.y = sp.ry
-            overlay.decor.bess.push(m)
-          }
-        }
-      }
-    } catch (e) {
-      warn(e)
-    }
-
     /* -------------------------------------------------------------- 3. 对外送电走廊与受端工业园区 */
     let parkPad = null
     try {
-      if (EXP && b.x1 + 20 < base.x1 - 4 && base.z1 - base.z0 > 20) {
-        // 受端园区贴着外输枢纽的出线方向（z 对齐 outbound_export 包围盒），不铺到厂房背后
-        const parkZ0 = clampNum(EXP.z0 - 4, base.z0 + 4, base.z1 - 32)
+      if (BESS && b.x1 + 20 < base.x1 - 4 && base.z1 - base.z0 > 20) {
+        const parkZ0 = clampNum(BESS.cz - 8.5, base.z0 + 4, base.z1 - 32)
         parkPad = clampRect({
           x0: b.x1 + 18,
           x1: base.x1 - 2.4,
@@ -12443,33 +12462,33 @@ void main() {
     try {
       // 风电场汇集点 → 升压变电站 → 电解制氢区（全部走在厂房净空内，避开机台包围盒）
       if (W && BESS) {
-        addPowerLine([
-          [W.x1 + 0.4, 3.1, W.cz],
-          [W.x1 + 4.6, 3.5, W.cz],
-          [BESS.cx, 3.5, BESS.z1 - 2.2],
-        ], { beads: 7, sag: 0.34 }, 'wind')
+        addPowerLine([[W.x1 + 0.4, 3.1, W.cz], [BESS.x0 - 0.4, 3.5, BESS.cz]], { beads: 7, sag: 0.34 }, 'wind')
       }
       if (S && BESS) {
-        addPowerLine([
-          [S.x1 + 0.4, 3.1, S.cz],
-          [S.x1 + 7.0, 3.4, S.cz],
-          [S.x1 + 10.0, 3.4, BESS.z0 - 3.0],
-          [BESS.cx - 2.0, 3.4, BESS.z0 - 1.4],
-        ], { beads: 8, sag: 0.38 }, 'solar')
+        const aisleX = (S.x1 + BESS.x0) / 2
+        addPowerLine([[S.x1 + 0.4, 3.1, S.cz], [aisleX, 3.4, S.cz],
+          [aisleX, 3.4, BESS.cz + 1.4], [BESS.x0 - 0.4, 3.4, BESS.cz + 1.4]], { beads: 8, sag: 0.38 }, 'solar')
       }
       if (BESS && EL) {
-        addPowerLine([
-          [BESS.x1 + 0.3, 3.3, BESS.cz],
-          [EL.x0 - 0.3, 3.5, EL.cz],
-        ], { beads: 5, sag: 0.26 }, 'chem')
+        addPowerLine([[BESS.x1 + 0.3, 3.3, BESS.cz], [EL.x0 - 0.3, 3.5, EL.cz]], { beads: 5, sag: 0.26 }, 'chem')
       }
-      // 外送：出线 → 3 座格构铁塔走廊 → 受端工业园区
-      if (EXP && parkPad) {
-        addPowerLine([
-          [EXP.x1 + 1.2, 3.9, EXP.cz],
-          [b.x1 + 7.0, 4.4, EXP.cz - 1.6],
-          [parkPad.x0 + 2.2, 5.2, parkPad.z0 + 8.5],
+      if (BESS && parkPad) {
+        const north = b.z0 + 1
+        const tower = [b.x1 + 7, 5.4, north]
+        const line = addPowerLine([
+          [BESS.cx, 3.9, BESS.z0 - 0.6], [BESS.cx, 4.8, north], tower,
+          [parkPad.x0 + 1, 5.2, parkPad.z0 + 8.5],
         ], { beads: 11, sag: 0.75, beadRadius: 0.075, radius: 0.016 }, 'export')
+        if (line) {
+          const steel = K.metal(PAL.tower, 0.42)
+          for (const z of [-0.17, 0.17]) {
+            for (let i = 0; i < 8; i++) {
+              const brace = K.box(line.fx.group, 0.035, 0.72, 0.035, steel, tower[0], 0, tower[2] + z, { r: 0 })
+              brace.rotation.z = (i % 2 ? -1 : 1) * Math.atan2(0.34, 0.64)
+              brace.position.y = 0.4 + i * 0.64
+            }
+          }
+        }
       }
     } catch (e) {
       warn(e)
@@ -12493,59 +12512,44 @@ void main() {
       }
     }
     try {
-      if (H2 && HAB && EL && NH3 && EXP) {
-        const maxFront = Math.max(EL.z1, H2.z1, HAB.z1, NH3.z1, EXP.z1)
-        // 管廊主通道：主排工位前沿 3 m、避开 AMR 通道与前台步道
-        const zc = clampNum(maxFront + 3.0, b.z0 + 4, b.z1 - 4.4)
-        // H2 段：电解 → 储氢 → 合成
-        addPipeRack([[EL.cx, 0, zc], [HAB.cx, 0, zc]], { span: 5 })
-        // NH3 段：合成 → 储氨 → 外输
-        addPipeRack([[HAB.cx, 0, zc], [EXP.cx, 0, zc]], { span: 5 })
-        // 各工位下降支管（端点落在工位前沿 0.5 m 的净空里）
-        for (const bx of [EL, H2, HAB, NH3, EXP]) {
-          addPipeRack([[bx.cx, 0, zc], [bx.cx, 0, bx.z1 + 0.5]], { span: 5, rings: 4 })
-        }
-        // N₂ 支路：空分塔 → 合成（走 h2 与 haber 之间的净空竖向通道，支撑只在端点/中点）
-        if (ASU) {
-          const laneX = clampNum(Math.min(HAB.x0 - 1.2, H2.x1 + 1.5), ASU.x1 + 1.2, b.x1 - 3)
-          addPipeRack([
-            [ASU.x1 + 0.9, 0, ASU.z0 + 3.0],
-            [laneX, 0, ASU.z0 + 3.0],
-            [laneX, 0, zc],
-            [HAB.cx, 0, zc],
-          ], { span: 2000, rings: 12 })
-        }
+      for (const [from, to] of [[EL, H2], [H2, HAB], [ASU, HAB], [HAB, NH3], [NH3, EXP]]) {
+        if (!from || !to) continue
+        const points = from.cx === to.cx
+          ? [[from.cx, 0, from.z1 + 0.4], [to.cx, 0, to.z0 - 0.4]]
+          : [[from.x1 + 0.4, 0, from.cz], [to.x0 - 0.4, 0, to.cz]]
+        addPipeRack(points, { span: 5, rings: 4 })
       }
     } catch (e) {
       warn(e)
     }
 
     /* -------------------------------------------------------------- 7. 区域元数据 / 相机 Framing */
-    overlay.zones.wind = windPad
-    overlay.zones.solar = solarPad
-    overlay.zones.bess = bessPad
+    overlay.zones.wind = W
+    overlay.zones.solar = S
+    overlay.zones.bess = BESS
     overlay.zones.external = parkPad
     overlay.zones.hall = { x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1 }
     overlay.zones.base = { x0: base.x0, x1: base.x1, z0: base.z0, z1: base.z1 }
     overlay.counts.powerLines = overlay.powerLines.length
     overlay.counts.pipeRacks = overlay.pipeRacks.length
     overlay.counts.externalBuildings = overlay.externalBuildings.length
-    overlay.counts.decorTurbines = overlay.decor.turbines.length
-    overlay.counts.decorSolar = overlay.decor.solar.length
-    overlay.counts.decorBess = overlay.decor.bess.length
 
     try {
       const lb = world.lineBounds || b
-      const rects = [lb]
-      for (const key of ['wind', 'solar', 'bess', 'external']) if (overlay.zones[key]) rects.push(overlay.zones[key])
-      if (base) rects.push(base) // 沙盘底盘包住全部内容，连它一起框进安全区
-      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
-      for (const r of rects) {
-        if (!r) continue
-        x0 = Math.min(x0, r.x0); x1 = Math.max(x1, r.x1)
-        z0 = Math.min(z0, r.z0); z1 = Math.max(z1, r.z1)
+      // Fit the equipment, entrance, and receiving park within the HUD insets.
+      const subjects = [...Object.values(world.st).map((station) => station.g), ...root.children]
+      const cornerPts = []
+      const envelope = new T.Box3()
+      for (const subject of subjects) {
+        const box = new T.Box3().setFromObject(subject)
+        if (box.isEmpty()) continue
+        envelope.union(box)
+        for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) cornerPts.push({ x, y, z })
+        }
       }
-      if (!Number.isFinite(x0)) { x0 = b.x0; x1 = b.x1; z0 = b.z0; z1 = b.z1 }
+      const { x: x0, z: z0 } = envelope.min
+      const { x: x1, z: z1 } = envelope.max
       const cam = world.look && world.look.camera
       const fov = cam && Number.isFinite(cam.fov) ? cam.fov : 22
       const az = 0.68
@@ -12555,10 +12559,6 @@ void main() {
       // world.lineBounds 的中心（ctr），所以这里用同一个 target 做投影求解，
       // 只调 dist（app.js 只从 spec.look.camera 读 az / el / dist）。
       const target = { x: (lb.x0 + lb.x1) / 2, y: 0, z: (lb.z0 + lb.z1) / 2 + 1.5 }
-      const cornerPts = []
-      for (const y of [0, SCENE_HEIGHT]) {
-        for (const x of [x0, x1]) for (const z of [z0, z1]) cornerPts.push({ x, y, z })
-      }
       const spanW = Math.max(x1 - x0, (z1 - z0) * 1.75) * 0.66
       const legacy = spanW / (2 * Math.tan((fov * Math.PI) / 360)) * 0.98 + 6
 
@@ -12581,7 +12581,7 @@ void main() {
         // Keep the far end visible when a tall or narrow viewport fits the
         // plant beyond the default camera range, including OrbitControls zoom.
         if (cam && typeof cam.updateProjectionMatrix === 'function') {
-          const far = f.dist * 1.6 + Math.hypot(x1 - x0, SCENE_HEIGHT, z1 - z0)
+          const far = f.dist * 1.6 + Math.hypot(x1 - x0, envelope.max.y - envelope.min.y, z1 - z0)
           if (cam.far < far) {
             cam.far = far
             cam.updateProjectionMatrix()
@@ -12689,6 +12689,62 @@ void main() {
       } catch (e) { /* 忽略：雾只是观感，失败不影响主循环 */ }
     }
 
+    // Lighting follows the simulation clock, including scenario jumps and midnight.
+    const lighting = (sun, sky, ground, background, intensity, ambient, night) => ({
+      sun: new T.Color(sun), sky: new T.Color(sky), ground: new T.Color(ground),
+      background: new T.Color(background), intensity, ambient, night,
+    })
+    const night = lighting('#9cb6ed', '#adc6ef', '#887f95', '#53637b', 0.65, 0.86, 1)
+    const dawn = lighting('#ffcf8f', '#e0e4f4', '#a89179', '#d7c6b4', 2.1, 0.76, 0)
+    const day = lighting('#fff3da', '#dfe9f5', '#a8957a', '#e8e1d4', 4, 0.68, 0)
+    const dusk = lighting('#ff9f74', '#c0c8e5', '#9a7780', '#c7988b', 1.9, 0.8, 0)
+    const moonDir = [-0.55, 0.68, -0.45]
+    const keys = [
+      [0, night, moonDir], [5.5, night, moonDir],
+      [6, dawn, [-0.94, 0.27, -0.28]], [8.5, dawn, [-0.73, 0.61, -0.3]],
+      [9, day, [-0.65, 0.72, -0.36]], [12.5, day, [0, 0.94, -0.34]],
+      [16, day, [0.65, 0.7, -0.3]], [16.5, dusk, [0.74, 0.61, -0.28]],
+      [19, dusk, [0.94, 0.24, -0.24]], [19.5, night, moonDir], [24, night, moonDir],
+    ].map(([hour, light, direction]) => ({ hour, light, dir: new T.Vector3(...direction).normalize() }))
+    const look = world.look
+    const sun = look && look.sun
+    const hemi = look && look.hemi
+    const scene = look && look.scene
+    const sunDistance = sun ? sun.position.distanceTo(sun.target.position) : 0
+    const sunDirection = new T.Vector3()
+    let lastHour
+    let nightLevel = 0
+
+    function syncLighting(hour) {
+      if (!Number.isFinite(hour)) return nightLevel
+      const h = ((hour % 24) + 24) % 24
+      if (h === lastHour) return nightLevel
+      lastHour = h
+      const right = keys.findIndex((key) => h < key.hour)
+      const a = keys[right - 1], b = keys[right]
+      const u = (h - a.hour) / (b.hour - a.hour)
+      const f = u * u * (3 - 2 * u)
+      const mix = (x, y) => x + (y - x) * f
+      if (sun) {
+        sunDirection.copy(a.dir).lerp(b.dir, f).normalize()
+        sun.position.copy(sun.target.position).addScaledVector(sunDirection, sunDistance)
+        sun.color.copy(a.light.sun).lerp(b.light.sun, f)
+        sun.intensity = mix(a.light.intensity, b.light.intensity)
+      }
+      if (hemi) {
+        hemi.color.copy(a.light.sky).lerp(b.light.sky, f)
+        hemi.groundColor.copy(a.light.ground).lerp(b.light.ground, f)
+        hemi.intensity = mix(a.light.ambient, b.light.ambient)
+      }
+      // Clean recordings keep their studio background and fog settings.
+      if (!keepFog && scene) {
+        if (scene.background && scene.background.isColor) scene.background.copy(a.light.background).lerp(b.light.background, f)
+        if (scene.fog) scene.fog.color.copy(a.light.background).lerp(b.light.background, f)
+      }
+      nightLevel = mix(a.light.night, b.light.night)
+      return nightLevel
+    }
+
     let windowLevel = num(overlay.windowLevel, 0.22)
     let t = 0
 
@@ -12698,6 +12754,7 @@ void main() {
       if (typeof overlay.autoRefit === 'function') overlay.autoRefit()
       syncFog()
       const snap = readSnapshot()
+      const darkness = syncLighting(snap && snap.hourOfDay)
       const windMW = num(snap && snap.windMW, 0)
       const solarMW = num(snap && snap.solarMW, 0)
       const gridExportMW = num(snap && snap.gridExportMW, 0)
@@ -12728,14 +12785,22 @@ void main() {
             color = '#7fe3c4'
           }
         }
-        try { rec.fx.update(t, ratio, color || undefined) } catch (e) { warn(e) }
+        try {
+          rec.fx.update(t, ratio, color || undefined)
+          const bead = rec.fx.beads && rec.fx.beads[0] // All beads share one material.
+          if (bead) bead.material.emissiveIntensity *= 1 + 0.55 * darkness
+        } catch (e) { warn(e) }
         rec.ratio = ratio
       }
 
       // 化工管廊指示环：随制氢 / 合成氨繁忙度流动
       const flow = clamp01(0.1 + 0.7 * Math.max(busy, chemRatio) + 0.1 * Math.sin(t * 0.8))
       for (const rec of overlay.pipeRacks) {
-        try { rec.fx.update(t, flow) } catch (e) { warn(e) }
+        try {
+          rec.fx.update(t, flow)
+          const ring = rec.fx.rings && rec.fx.rings[0] // Both pipes share one flow material.
+          if (ring) ring.material.emissiveIntensity *= 1 + 0.45 * darkness
+        } catch (e) { warn(e) }
         rec.flow = flow
       }
 
@@ -12745,24 +12810,9 @@ void main() {
       for (const bld of overlay.externalBuildings) {
         try {
           const flicker = 0.88 + 0.12 * Math.sin(t * 1.1 + bld.seed * 1.7)
-          bld.winMat.emissiveIntensity = 0.05 + 2.35 * windowLevel * flicker
+          bld.winMat.emissiveIntensity = 0.05 + (2.35 + 0.95 * darkness) * windowLevel * flicker
         } catch (e) { warn(e) }
       }
-
-      // 外围补充机台：调用定制模型自己的 anim(s) 同步实时运行
-      const windOn = windMW > 0.5
-      const solarOn = solarMW > 0.2
-      const bessState = snap && typeof snap.bessState === 'string' ? snap.bessState : ''
-      const bessActive = bessState === 'charging' || bessState === 'discharging' ||
-        num(snap && snap.bessChargeMW, 0) > 0.1 || num(snap && snap.bessDischargeMW, 0) > 0.1
-      const anim = (m, state, k, n) => {
-        try {
-          m.anim({ state, p: 0.5, t, dt: step, busy: state === 'busy', k, n })
-        } catch (e) { warn(e) }
-      }
-      overlay.decor.turbines.forEach((m, k) => anim(m, windOn ? 'busy' : 'idle', k, overlay.decor.turbines.length))
-      overlay.decor.solar.forEach((m, k) => anim(m, solarOn ? 'busy' : 'idle', k, overlay.decor.solar.length))
-      overlay.decor.bess.forEach((m, k) => anim(m, bessActive ? 'busy' : 'idle', k, overlay.decor.bess.length))
 
       overlay.windowLevel = windowLevel
       overlay.t = t
@@ -15522,7 +15572,10 @@ void main() {
       ct: 2877, // 6 MW 机组发 1 个 4.795 MWh 脉冲
       cv: 0.15,
       batch: 1,
-      perMachine: 1,
+      at: [0, 0],
+      operators: 0,
+      reserve: 1,
+      perMachine: 10,
       servers: 20,
       buffer: 24,
       mtbf: 2000 * 3600,
@@ -15541,7 +15594,10 @@ void main() {
       ct: 631, // 8.33 MWac 阵列块发 1 个 1.461 MWh 脉冲
       cv: 0.04,
       batch: 1,
-      perMachine: 1,
+      at: [0, 1],
+      operators: 0,
+      reserve: 1,
+      perMachine: 4,
       servers: 8,
       buffer: 24,
       mtbf: 8000 * 3600,
@@ -15560,7 +15616,9 @@ void main() {
       ct: 375, // 60 MW 汇集通道处理 1 个 6.256 MWh 汇流脉冲
       cv: 0.02,
       batch: 1,
-      perMachine: 1,
+      at: [1, 0],
+      reserve: 1,
+      perMachine: 2,
       servers: 2, // 对应 2 × 90 MVA 主变
       buffer: 16,
       mtbf: 5000 * 3600,
@@ -15579,7 +15637,9 @@ void main() {
       ct: 3330, // 5 MW 模组产 89 kg H2 需 4.625 MWh
       cv: 0.03,
       batch: 1,
-      perMachine: 1,
+      at: [2, 0],
+      reserve: 1,
+      perMachine: 6,
       servers: 12,
       buffer: 8,
       mtbf: 2000 * 3600,
@@ -15598,7 +15658,10 @@ void main() {
       ct: 320, // 1000 kg/h 隔膜压缩机压 89 kg
       cv: 0.05,
       batch: 1,
-      perMachine: 1,
+      at: [3, 0],
+      operators: 0,
+      reserve: 1,
+      perMachine: 2,
       servers: 2,
       buffer: 48,
       mtbf: 2000 * 3600,
@@ -15617,7 +15680,9 @@ void main() {
       ct: 480, // 3.1 t/h N2 冷箱产 411 kg
       cv: 0.02,
       batch: 1,
-      perMachine: 1,
+      at: [2, 1],
+      reserve: 1,
+      perMachine: 2,
       servers: 2,
       buffer: 24,
       mtbf: 6000 * 3600,
@@ -15636,6 +15701,8 @@ void main() {
       ct: 240, // 7.5 t/h 合成塔产 0.5 t NH3
       cv: 0.03,
       batch: 1,
+      at: [3, 1],
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 24,
@@ -15655,6 +15722,9 @@ void main() {
       ct: 220, // 8.2 t/h 液氨泵 + 质检稳压
       cv: 0.03,
       batch: 1,
+      at: [4, 1],
+      operators: 0,
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 40,
@@ -15674,6 +15744,8 @@ void main() {
       ct: 10800, // 25 t 槽车装车 3 h（含质检/计量/过磅）
       cv: 0.1,
       batch: 50, // 25 t = 50 token
+      at: [4, 2],
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 60, // 必须 ≥ batch(50)，否则整线死锁（文档 §7.2）
@@ -15698,10 +15770,9 @@ void main() {
     demand: { perDay },
     calendar: { shifts: 3, hoursPerShift: 8, startHour: 0 },
     sizing: { targetUtil: 0.85 },
-    release: 'capacity',
+    release: 'takt',
+    openAir: true,
     seed: 11,
-
-    layout: { maxCols: 7 }, // 7 列：wind/solar/asu → bess → 电解 → 储氢 → 合成 → 储氨 → 外输
 
     stations,
     stages,
@@ -15729,6 +15800,11 @@ void main() {
  *   4. 给 Issue #14 预留控制面板插槽（#sgls-controls-slot）与刷新回调
  *      FactorySkill.SglsHud.refresh()。
  *
+ *   5. Issue #19 科普化：默认隐藏伪 AI 输入框 .fs-prompt（仅 ?intro=1 显示）、
+ *      左上角 "Factory skill" 水印改为「能源科普沙盘」、右侧面板去离散制造业黑话，
+ *      并用能量引擎实时数据覆盖侧栏 wind_gen / solar_gen / bess_grid 三行的利用率
+ *      （夜间光伏显示 0 %，不再出现假的橙色阻塞）。
+ *
  * 环境约束
  *   - 浏览器：作为普通 <script> 内联执行（scripts/build.mjs 拼接），因此**没有**顶层
  *     import / export，全文不出现脚本闭合标签，只挂到 FactorySkill.SglsHud。
@@ -15744,7 +15820,7 @@ void main() {
   const FS = (root.FactorySkill = root.FactorySkill || {})
   const Hud = (FS.SglsHud = FS.SglsHud || {})
 
-  Hud.version = '1.0.0'
+  Hud.version = '1.1.0'
 
   /* =====================================================================
    * §1. 中文文案与常量（HUD 文案的唯一来源，测试直接比对）
@@ -16194,13 +16270,20 @@ void main() {
    * §5. 原生 HUD 中文化（纯字符串映射，DOM 侧只负责搬运）
    * ===================================================================*/
 
-  /** 精确匹配（整段文本） */
+  /**
+   * 精确匹配（整段文本）。
+   * Issue #19：右侧面板讲的是源网荷储科普沙盘，不再沿用离散制造业的产能黑话。
+   */
   const EXACT_ZH = {
-    Throughput: '吞吐量',
-    Takt: '节拍',
-    WIP: '在制品',
-    'Lead time': '交付周期',
+    Throughput: '绿氨日产',
+    Takt: '单吨耗时',
+    WIP: '系统存量',
+    'Lead time': '转化周期',
     Bottleneck: '瓶颈工位',
+    // 左上角水印：runtime/app.js 在 spec.fig 缺省时写死 "Factory skill"
+    'Factory skill': '能源科普沙盘',
+    'Factory Skill': '能源科普沙盘',
+    'FACTORY SKILL': '能源科普沙盘',
     measuring: '评估中…',
     'Forecasting…': '预测中…',
     Forecasting: '预测中…',
@@ -16283,6 +16366,12 @@ void main() {
       .replace(/ per token/g, ' 每 token')
   }
 
+  /** 仿真小时 → 日间/夜间（06:00–18:59 日间，其余夜间；与光伏发电时段对齐） */
+  function periodZh(hour) {
+    const h = Number(hour)
+    return h >= 6 && h < 19 ? '日间' : '夜间'
+  }
+
   /** 动态文本（带数字/时间的模板） */
   const PHRASE_RULES = [
     [/^([\d.,]+) % of target$/, function (m) { return m[1] + ' % 目标达成' }],
@@ -16290,7 +16379,10 @@ void main() {
     [/^(.+) \/ day$/, function (m) { return unitZh(m[1]) + ' / 天' }],
     [/^(.+?)\s*\/day, bottleneck$/, function (m) { return unitZh(m[1]) + '/天 · 瓶颈' }],
     [/^last (.+)$/, function (m) { return '最近 ' + durationZh(m[1]) }],
-    [/^day (\d+) · (\d{2}:\d{2}) · shift (\w+)$/, function (m) { return '第 ' + m[1] + ' 天 · ' + m[2] + ' · 班次 ' + m[3] }],
+    // Issue #19：班次换成能量场景的日间/夜间（06:00–18:59 日间）
+    [/^day (\d+) · (\d{2}):(\d{2}) · shift (\w+)$/, function (m) {
+      return '第 ' + m[1] + ' 天 · ' + m[2] + ':' + m[3] + ' · ' + periodZh(Number(m[2]))
+    }],
     [/^(\d{2}:\d{2}) · paused$/, function (m) { return m[1] + ' · 已暂停' }],
     [/^(\d+) % busy · (\d+) % down · (\d+) (?:machine|machines)$/, function (m) {
       return '运行 ' + m[1] + ' % · 停机 ' + m[2] + ' % · ' + m[3] + ' 台'
@@ -16301,7 +16393,8 @@ void main() {
     [/^MTBF (.+) h · MTTR (.+) min · failures so far (\d+)$/, function (m) {
       return '平均无故障 ' + m[1] + ' h · 平均修复 ' + m[2] + ' min · 累计故障 ' + m[3] + ' 次'
     }],
-    [/^yield ([\d.]+) % · scrapped (\d+)$/, function (m) { return '良率 ' + m[1] + ' % · 报废 ' + m[2] + ' 件' }],
+    // Issue #19：收率 / 工艺损耗（原「良率 / 报废 件」）
+    [/^yield ([\d.]+) % · scrapped (\d+)$/, function (m) { return '收率 ' + m[1] + ' % · 工艺损耗 ' + m[2] + ' 单元' }],
     // 检查器首行的「机台型号 · batch N · 每台容量」组合
     [/^([a-z_]+) · batch (\d+) · (\d+) units inside each$/, function (m) {
       return machineZh(m[1]) + ' · 批量 ' + m[2] + ' · 每台容 ' + m[3] + ' 件'
@@ -16350,6 +16443,98 @@ void main() {
     const out = translateCore(core)
     if (out === core) return raw
     return raw.slice(0, a) + out + raw.slice(b)
+  }
+
+  /* =====================================================================
+   * §5b. 右侧工位列表的源/网真实利用率（Issue #19，纯函数）
+   *
+   * 原生 DES 侧栏按「离散装配利用率」着色：wind_gen / solar_gen / bess_grid 这三行
+   * 在夜间无风时仍会显示「光伏阵列 28 % + 大片橙色阻塞」，和左侧实时功率自相矛盾。
+   * 这里改由能量引擎快照驱动：
+   *   绿条 busy   = 实际出力 / 装机（储能升压站取储能功率与并网潮流占比的较大者）
+   *   橙条 blocked 只表示弃风弃光（限电），不再有假的阻塞
+   * 输出是纯数据（0~1 占比 + 文案），DOM 搬运在 §6 的 paintStations 里。
+   * ===================================================================*/
+
+  const STATION_UTIL_IDS = ['wind_gen', 'solar_gen', 'bess_grid']
+
+  function pctText(ratio) {
+    return Math.round(clamp(num(ratio, 0), 0, 1) * 100) + '%'
+  }
+
+  /**
+   * 三个源/网工位的真实活跃度。
+   * @param {object} snapshot 能量引擎快照（windMW / solarMW / bessChargeMW / …）
+   * @param {object} params   engine.getParameters()（装机、功率上限）
+   * @returns {object} { wind_gen: {u,busy,blocked,starved,down,title}, … }
+   */
+  function buildStationUtilization(snapshot, params) {
+    const s = snapshot && typeof snapshot === 'object' ? snapshot : {}
+    const p = params && typeof params === 'object' ? params : {}
+    const out = {}
+
+    // 风电：绿条 = 实际出力 / 装机；橙条 = 限电占装机的比例
+    const windMW = Math.max(0, num(s.windMW, 0))
+    const windCap = Math.max(1e-9, num(p.windInstalledMW, 120))
+    const windBusy = clamp(windMW / windCap, 0, 1)
+    const curtailMW = Math.max(0, num(s.curtailmentMW, 0))
+    const windBlocked = curtailMW > 0.5 ? clamp(curtailMW / windCap, 0, 1 - windBusy) : 0
+    out.wind_gen = {
+      u: pctText(windBusy),
+      busy: round(windBusy, 4),
+      blocked: round(windBlocked, 4),
+      starved: 0,
+      down: 0,
+      title: '风机机组 ' + fmt1(windMW) + ' / ' + fmt1(windCap) + ' MW' +
+        (windBlocked > 0 ? ' · 全站弃风弃光 ' + fmt1(curtailMW) + ' MW' : ''),
+    }
+
+    // 光伏：绿条 = 实际出力 / 交流装机。getParameters().solarInstalledMW 本身就是
+    // 交流侧装机 pvACMW（缺省 66.7 MW，≈ 80 MWp ÷ 1.2），不能再除一次 1.2；
+    // 夜间出力 < 0.05 MW 时明确显示 0 %（休眠），busy / blocked 全清零。
+    const solarMW = Math.max(0, num(s.solarMW, 0))
+    const solarCapRaw = num(p.solarInstalledMW, 0)
+    const solarCap = solarCapRaw > 1 ? solarCapRaw : 66.7
+    const solarSleep = solarMW < 0.05
+    const solarBusy = solarSleep ? 0 : clamp(solarMW / solarCap, 0, 1)
+    out.solar_gen = {
+      u: pctText(solarBusy),
+      busy: round(solarBusy, 4),
+      blocked: 0,
+      starved: 0,
+      down: 0,
+      title: solarSleep
+        ? '光伏阵列 · 夜间休眠 · ' + fmt1(solarMW) + ' MW'
+        : '光伏阵列 ' + fmt1(solarMW) + ' / ' + fmt1(solarCap) + ' MW',
+    }
+
+    // 储能升压站：储能充放电功率占比与并网（外送 / 下网）潮流占比取较大者
+    const chargeMW = Math.max(0, num(s.bessChargeMW, 0))
+    const dischargeMW = Math.max(0, num(s.bessDischargeMW, 0))
+    const bessCapRaw = Math.max(num(p.bessChargeMaxMW, 0), num(p.bessDischargeMaxMW, 0))
+    const bessCap = bessCapRaw > 1 ? bessCapRaw : 40
+    const bessRatio = clamp(Math.max(chargeMW, dischargeMW) / bessCap, 0, 1)
+    const exportMW = Math.max(0, num(s.gridExportMW, 0))
+    const importMW = Math.max(0, num(s.gridImportMW, 0))
+    const exportCap = num(p.maxGridExportMW, 60)
+    const importCap = num(p.maxGridImportMW, 50)
+    const exportRatio = exportCap > 1e-9 ? clamp(exportMW / exportCap, 0, 1) : 0
+    const importRatio = importCap > 1e-9 ? clamp(importMW / importCap, 0, 1) : 0
+    const bessBusy = clamp(Math.max(bessRatio, exportRatio, importRatio), 0, 1)
+    const bessMode = chargeMW > dischargeMW
+      ? '储能充电 ' + fmt1(chargeMW) + ' MW'
+      : dischargeMW > 0 ? '储能放电 ' + fmt1(dischargeMW) + ' MW' : '待机 0.0 MW'
+    out.bess_grid = {
+      u: pctText(bessBusy),
+      busy: round(bessBusy, 4),
+      blocked: 0,
+      starved: 0,
+      down: 0,
+      title: '储能升压站 · ' + bessMode + ' · 外送 ' + fmt1(exportMW) +
+        ' / 下网 ' + fmt1(importMW) + ' MW',
+    }
+
+    return out
   }
 
   /* =====================================================================
@@ -16529,6 +16714,7 @@ void main() {
     vm.trend = buildTrendSeries(state.trend, { width: 300, height: 52, hours: 24, nowSec: nowSec })
     state.vm = vm
     render(vm)
+    paintStations()
     return vm
   }
 
@@ -16748,6 +16934,56 @@ void main() {
     if (el.stripDot) el.stripDot.className = 'sgls-dot sgls-tone-' + vm.status.tone
   }
 
+  /**
+   * Issue #19：用 §5b 的实时活跃度覆盖原生侧栏 wind_gen / solar_gen / bess_grid 三行。
+   * 只改 [data-u] 文本与 .bar > i 的宽度（再挂一个 title 说明），不动 DOM 结构、
+   * 不加事件、不改其它工位；写入前先比较，值没变就不碰节点，避免和 MutationObserver 打转。
+   */
+  function paintStations() {
+    if (typeof document === 'undefined' || !document.getElementById) return 0
+    const snap = state.snapshot
+    if (!snap || typeof snap !== 'object') return 0
+    const list = document.getElementById('fs-list')
+    if (!list) return 0
+    const util = buildStationUtilization(snap, state.params)
+    let changed = 0
+    for (let i = 0; i < STATION_UTIL_IDS.length; i++) {
+      const id = STATION_UTIL_IDS[i]
+      const info = util[id]
+      const row = list.querySelector('.fs-st[data-id="' + id + '"]')
+      if (!row || !info) continue
+      if (row.title !== info.title) {
+        row.title = info.title
+        changed += 1
+      }
+      const uEl = row.querySelector('[data-u]')
+      if (uEl && uEl.textContent !== info.u) {
+        uEl.textContent = info.u
+        changed += 1
+      }
+      const bars = row.querySelectorAll('.bar i')
+      for (let j = 0; j < bars.length; j++) {
+        const bar = bars[j]
+        const ratio = clamp(num(info[bar.getAttribute('data-k')], 0), 0, 1)
+        if (Math.abs(parseFloat(bar.style.width || '0') - ratio * 100) > 0.05) {
+          bar.style.width = (ratio * 100).toFixed(1) + '%'
+          changed += 1
+        }
+      }
+    }
+    return changed
+  }
+
+  /** Issue #19：只有 URL 带 intro=1（播放开场打字）时才给 body 挂 .sgls-intro 显示伪输入框 */
+  function applyIntroFlag() {
+    if (typeof document === 'undefined' || !document.body) return false
+    const loc = root.location
+    const search = loc && typeof loc.search === 'string' ? loc.search : ''
+    const hasIntro = /[?&]intro=1(?:&|$)/.test(search)
+    document.body.classList.toggle('sgls-intro', hasIntro)
+    return hasIntro
+  }
+
   /* ------------------------------------------------------------ 中文化 */
 
   const EN_RE = /[A-Za-z]/
@@ -16808,6 +17044,9 @@ void main() {
 
     const pass = function () {
       info.scheduled = false
+      // Issue #19：原生 paintHud 每 0.25 s 会把工位行写回 DES 利用率；这里紧跟着
+      // （MutationObserver 回调在下一帧绘制前）覆盖回能量引擎的实时活跃度，肉眼不闪。
+      paintStations()
       translateNodes(document.body)
       if (info.titles) translateTitles()
     }
@@ -16873,6 +17112,9 @@ void main() {
     if (typeof raf === 'function') {
       const loop = function () {
         state.rafId = raf(loop)
+        // Issue #19：原生 frameStep 每 0.25 s 会把工位行写回 DES 利用率；我们的回调
+        // 排在它之后，逐帧把三个源/网工位改正回来，条不会有橙色假阻塞闪一下。
+        paintStations()
         const now = Date.now()
         if (now - state.lastTickAt < 180) return
         state.lastTickAt = now
@@ -16886,6 +17128,7 @@ void main() {
 
   function attach(app) {
     if (!app || state.app === app) return
+    applyIntroFlag()
     state.app = app
     state.engine = null
     state.params = null
@@ -16942,8 +17185,12 @@ void main() {
   function start() {
     if (state.started) return
     state.started = true
+    applyIntroFlag()
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', whenFactoryReady, { once: true })
+      document.addEventListener('DOMContentLoaded', function () {
+        applyIntroFlag()
+        whenFactoryReady()
+      }, { once: true })
       return
     }
     whenFactoryReady()
@@ -16955,6 +17202,7 @@ void main() {
 
   Hud.buildViewModel = buildViewModel
   Hud.buildTrendSeries = buildTrendSeries
+  Hud.buildStationUtilization = buildStationUtilization
   Hud.translateText = translateText
   Hud.LABELS = LABELS
   Hud.SUPPLY_KEYS = SUPPLY_KEYS
@@ -17938,6 +18186,311 @@ void main() {
 
   start()
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this)
+</script>
+<script>;(function (root) {
+  'use strict'
+  const FS = (root.FactorySkill = root.FactorySkill || {})
+  const scenes = [
+    {
+      title: '全景总览 · 为什么需要源网荷储？',
+      body: '风速和日照不断变化，工厂却需要持续用电。电网调配电力，电池调节余缺，化工产线把绿电变成绿氢，再用绿氢制绿氨。',
+      highlight: '风光发电 → 调度与储能 → 绿氢、绿氨',
+      stations: [],
+      seconds: 8,
+    },
+    {
+      title: '源 · 风光昼夜互补',
+      body: '白天有阳光时，光伏为厂区供电。日落后光伏停发，若还有风，风机就能继续供电。两者搭配能缓解波动。',
+      highlight: '入夜光伏出力归零，风电仍随风速变化',
+      stations: ['wind_gen', 'solar_gen'],
+      seconds: 7,
+    },
+    {
+      title: '网与电储 · 升压站和电池',
+      body: '升压站把电压升至 110 kV，方便电力远距离输送。风光出力高时，电池吸收一部分富余电力。出力低时，电池把电放回厂区。',
+      highlight: '40 MW / 80 MWh · 铭牌功率 / 铭牌容量',
+      stations: ['bess_grid'],
+      seconds: 7,
+    },
+    {
+      title: '荷 · 电解水和高压储氢',
+      body: '电解槽用绿电把水分解成氢气和氧气。氢气经纯化、压缩后进入储罐，缓冲制氢与合成氨之间的供需变化。',
+      highlight: '约 52 kWh 绿电制取 1 kg 氢',
+      stations: ['electrolyzer', 'h2_storage'],
+      seconds: 7,
+    },
+    {
+      title: '转氨 · 从空气里的氮到液氨外运',
+      body: '空分装置从空气中分离氮气，合成装置让氮气与氢气反应。氨经冷却液化后可入罐或装车，常压下液化所需的低温比氢更容易达到。',
+      highlight: '常压沸点 · 液氨 −33 ℃，液氢 −253 ℃',
+      stations: ['asu_n2', 'haber_bosch', 'nh3_storage', 'outbound_export'],
+      seconds: 8,
+    },
+    {
+      title: '双向协同 · 大风日与无风夜',
+      body: '大风日，绿电先供应厂区和储能。多余电力可以外送，送不出去的部分就会被弃用。',
+      highlight: '大风日 · 富余电力外送，触顶后可能弃电',
+      stations: [],
+      seconds: 13,
+    },
+  ]
+  const Tour = (FS.SglsTour = { scenes })
+  if (typeof module === 'object' && module.exports) module.exports = Tour
+  if (!root.document) return
+
+  const doc = root.document
+  const query = new URLSearchParams(root.location.search)
+  const comparisonIndex = scenes.length - 1
+  const daylightHoldSeconds = 5
+  const secondsPerDay = 86400
+
+  function mount(app) {
+    const host = doc.createElement('div')
+    host.className = 'sgls-tour'
+    host.setAttribute('data-sgls-noi18n', '')
+    host.innerHTML = `
+      <div class="sgls-tour-energy" aria-label="实时能源数据" hidden></div>
+      <div class="sgls-tour-bottom">
+        <section class="sgls-tour-card" hidden>
+          <h2 aria-live="polite"></h2><p></p><strong></strong>
+        </section>
+        <nav class="sgls-tour-controls" aria-label="能源科普导览">
+          <button type="button" data-tour="start">开始科普</button>
+          <button type="button" data-tour="prev">上一幕</button>
+          <button type="button" data-tour="next">下一幕</button>
+          <button type="button" data-tour="auto">自动播放</button>
+          <button type="button" data-tour="video" aria-pressed="false">纯净视频模式</button>
+        </nav>
+      </div>`
+    doc.body.appendChild(host)
+
+    const energy = host.querySelector('.sgls-tour-energy')
+    const card = host.querySelector('.sgls-tour-card')
+    const [title, body, highlight] = card.children
+    const buttons = Object.fromEntries([...host.querySelectorAll('button')].map((button) => [button.dataset.tour, button]))
+    let index = -1
+    let auto = false
+    let videoMode = false
+    let enteredAt = 0
+    let advanceAt = 0
+    let comparison = null
+
+    function getState() {
+      return { index, active: index >= 0, playing: auto, videoMode, phase: comparison && comparison.phase }
+    }
+
+    function paintControls() {
+      buttons.start.textContent = index < 0 ? '开始科普' : '结束导览'
+      buttons.prev.disabled = index <= 0
+      buttons.next.disabled = index === comparisonIndex
+      buttons.auto.textContent = auto ? '暂停自动播放' : '自动播放'
+      buttons.video.setAttribute('aria-pressed', String(videoMode))
+      buttons.video.textContent = videoMode ? '退出纯净视频模式' : '纯净视频模式'
+    }
+
+    function paintEnergy() {
+      if (!videoMode) return
+      const snap = FS.SGLS && FS.SGLS.latestSnapshot
+      if (!snap) {
+        energy.textContent = '正在读取能源数据…'
+        return
+      }
+      const minutes = Math.floor(snap.hourOfDay * 60) % 1440
+      const clock = [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, '0')).join(':')
+      const mw = (value) => value.toFixed(1) + ' MW'
+      const values = [
+        snap.scenarioName, clock, '风电 ' + mw(snap.windMW), '光伏 ' + mw(snap.solarMW),
+        '化工负荷 ' + mw(snap.chemicalLoadMW), '外送 ' + mw(snap.gridExportMW),
+        '储能 SOC ' + (snap.soc * 100).toFixed(0) + '%',
+      ]
+      const text = values.join('　·　')
+      if (energy.textContent !== text) energy.textContent = text
+    }
+
+    function frameCamera(stations) {
+      const aspect = root.innerWidth / Math.max(1, root.innerHeight)
+      if (!stations.length) {
+        // 普通全景为两侧工程面板留了空间，横屏视频模式可拉近沙盘。
+        const view = { ...app.home }
+        if (videoMode && aspect >= 1.3) {
+          view.dist *= 0.64
+          view.target = app.home.target.clone()
+          view.target.y -= view.dist * 0.065
+        }
+        app.camTo(view, 2.2)
+        return
+      }
+      const centers = stations.map((id) => app.stationCenter(id))
+      const target = centers[0].clone().set(0, 0, 0)
+      for (const point of centers) target.add(point)
+      target.divideScalar(centers.length)
+      const radius = Math.max(...centers.map((point) => point.distanceTo(target)))
+      const field = Math.tan(app.look.camera.fov * Math.PI / 360) * Math.min(1, aspect)
+      const dist = (radius + 9) / (field * 0.74)
+      app.camTo({ ...app.home, target, dist }, 2.2)
+    }
+
+    function restoreSpeed() {
+      if (app.speed === comparison.travelSpeed) app.speed = comparison.originalSpeed
+    }
+
+    function endComparison() {
+      if (!comparison) return
+      restoreSpeed()
+      const originalScenario = comparison.originalScenario
+      comparison = null
+      if (originalScenario) app.setScenario(originalScenario)
+    }
+
+    function aimForHour(hour, seconds) {
+      const now = app.sim.t
+      let target = Math.floor(now / secondsPerDay) * secondsPerDay + hour * 3600
+      if (target < now) target += secondsPerDay
+      comparison.target = target
+      comparison.originalSpeed = app.speed
+      comparison.travelSpeed = Math.max(app.speed, (target - now) / seconds)
+      app.speed = comparison.travelSpeed
+    }
+
+    function go(nextIndex) {
+      if (!Number.isInteger(nextIndex) || nextIndex < 0 || nextIndex >= scenes.length) return getState()
+      endComparison()
+      index = nextIndex
+      enteredAt = app.t
+      const scene = scenes[index]
+      advanceAt = enteredAt + scene.seconds
+      title.textContent = scene.title
+      body.textContent = scene.body
+      highlight.textContent = scene.highlight
+      card.hidden = false
+      frameCamera(scene.stations)
+      if (index === comparisonIndex) {
+        comparison = { phase: 'day', originalScenario: app.sgls.getScenario() }
+        app.setScenario('clear_windy')
+        aimForHour(12.5, 2.8)
+      }
+      paintEnergy()
+      paintControls()
+      return getState()
+    }
+
+    function stop() {
+      const wasActive = index >= 0
+      endComparison()
+      auto = false
+      index = -1
+      card.hidden = true
+      if (wasActive) frameCamera([])
+      paintEnergy()
+      paintControls()
+      return getState()
+    }
+
+    function setVideoMode(enabled) {
+      const changed = videoMode !== Boolean(enabled)
+      videoMode = Boolean(enabled)
+      doc.body.classList.toggle('sgls-video-mode', videoMode)
+      energy.hidden = !videoMode
+      if (videoMode && index < 0) go(0)
+      else if (changed) frameCamera(index >= 0 ? scenes[index].stations : [])
+      paintEnergy()
+      paintControls()
+      return getState()
+    }
+
+    const start = () => go(0)
+    const next = () => go(index + 1)
+    const prev = () => go(index - 1)
+    function toggleAuto() {
+      if (index < 0) start()
+      auto = !auto
+      advanceAt = app.t + scenes[index].seconds
+      paintControls()
+    }
+
+    function tick() {
+      if (comparison) {
+        if (app.sim.t >= comparison.target) restoreSpeed()
+        if (comparison.phase === 'day' && app.t - enteredAt >= daylightHoldSeconds) {
+          restoreSpeed()
+          comparison.phase = 'dusk'
+          // 大风场景持续到入夜，再切换到无风夜，让观众看到电池开始补缺口。
+          aimForHour(20, 2)
+        }
+        if (comparison.phase === 'dusk' && app.sim.t >= comparison.target) {
+          comparison.phase = 'night'
+          app.setScenario('calm_night')
+          body.textContent = '天黑又无风时，风光出力很低。电池先补缺口，电量或放电功率不够时，再从电网购电，维持化工用电。'
+        }
+        const snap = FS.SGLS.latestSnapshot
+        const night = comparison.phase === 'night'
+        if (snap && snap.scenario === (night ? 'calm_night' : 'clear_windy')) {
+          const text = !night
+            ? `外送 ${snap.gridExportMW.toFixed(1)} MW · ${snap.curtailmentMW > 0.05 ? '弃电预警 ' : '弃电 '}${snap.curtailmentMW.toFixed(1)} MW`
+            : `储能放电 ${snap.bessDischargeMW.toFixed(1)} MW · 电网补电 ${snap.gridImportMW.toFixed(1)} MW`
+          if (highlight.textContent !== text) highlight.textContent = text
+        }
+      }
+      if (auto && app.t >= advanceAt) {
+        if (index < comparisonIndex) next()
+        else {
+          auto = false
+          paintControls()
+        }
+      }
+      paintEnergy()
+    }
+
+    app.tour = { start, stop, go, next, prev, setVideoMode, getState }
+    buttons.start.onclick = () => index < 0 ? start() : stop()
+    buttons.prev.onclick = prev
+    buttons.next.onclick = next
+    buttons.auto.onclick = toggleAuto
+    buttons.video.onclick = () => setVideoMode(!videoMode)
+    doc.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (event.target?.closest?.('input, textarea, select, [contenteditable], [role="slider"]')) return
+      if (event.key === 'Escape' && (index >= 0 || videoMode)) {
+        stop()
+        setVideoMode(false)
+      } else if (event.key === 'ArrowRight') next()
+      else if (event.key === 'ArrowLeft' && index >= 0) prev()
+      else if (event.code === 'Space' && !event.repeat && !event.target?.closest?.('button, a, summary')) toggleAuto()
+      else return
+      event.preventDefault()
+    })
+
+    if (root.__film) {
+      // 录制器逐帧推进工厂时钟，字幕和能源数据使用同一时间轴。
+      const step = root.__film.step
+      root.__film.step = function (...args) {
+        const result = step.apply(this, args)
+        tick()
+        return result
+      }
+    } else {
+      const loop = () => { tick(); root.requestAnimationFrame(loop) }
+      root.requestAnimationFrame(loop)
+    }
+    if (query.get('mode') === 'video') setVideoMode(true)
+    if (query.get('tour') === '1') {
+      if (index < 0) start()
+      toggleAuto()
+    }
+    paintControls()
+  }
+
+  function ready() {
+    const app = root.factory
+    if (!app?.world?.st?.bess_grid || app.tour) return
+    // 导览内联在 HUD 和情景控件之后，DOMContentLoaded 时可同步完成安装。
+    FS.SglsControls?.tryMount()
+    if (typeof app.setScenario === 'function') mount(app)
+  }
+
+  if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', ready, { once: true })
+  else ready()
+})(typeof globalThis !== 'undefined' ? globalThis : window)
 </script>
 </body>
 </html>

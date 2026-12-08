@@ -10,6 +10,10 @@
 //     逐步功率平衡 + 逐日与累计能量闭合 + SOC 包线 + 无 NaN；
 //   - build.mjs 打包验收升级：全部模块标识内联、零外链依赖、
 //     每一个 <script> 块都能用 vm.Script 无错编译；并额外审计 dist/ 正式产物（若已生成）。
+// Issue #21：
+//   - 回归同步 #17 露天紧凑三排布局、#18 昼夜光影、#19 科普化中文词与源/网工位活跃度、
+//     #20 六幕能源科普导览（新增 tests/tour-sgls.test.mjs）；
+//   - 单文件产物审计改为 4 个样式块 + 17 个脚本块，并校验 监控 → 调控 → 导览 的内联顺序。
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -240,6 +244,7 @@ const UNIT_TESTS = [
   ['tests/hud-sgls.test.mjs', 'hud-sgls 源网荷储 HUD 与中文界面回归'],
   ['tests/world-sgls.test.mjs', 'world-sgls 3D 场站全景沙盘回归'],
   ['tests/controls-sgls.test.mjs', 'controls-sgls 交互参数调控面板回归'],
+  ['tests/tour-sgls.test.mjs', 'tour-sgls 六幕能源科普导览回归'],
 ]
 
 for (const [file, label] of UNIT_TESTS) {
@@ -263,12 +268,20 @@ function auditBundle(html, label) {
   // (a) 模块标识：内联顺序里的每个模块都要留下可辨识的痕迹
   for (const needle of [
     'FactorySkill.define', 'THREE', 'Factory Skill (MIT)',
-    'SGLS.evaluateGeneration', 'SGLS.simulateDays', 'SglsHud', 'SglsControls', 'sglsOverlay',
+    'SGLS.evaluateGeneration', 'SGLS.simulateDays', 'SglsHud', 'SglsControls', 'SglsTour',
+    'sglsOverlay', 'sgls-tour-card', 'sgls-video-mode',
     'wind_turbine', 'solar_array', 'grid_substation', 'electrolyzer_unit', 'h2_sphere_tank',
     'asu_tower', 'haber_reactor', 'nh3_cryo_tank', 'export_terminal', 'sglsFx',
   ]) {
     assert(html.includes(needle), `${label} 产物缺少模块标识 "${needle}"`)
   }
+
+  // (a2) 内联顺序：HUD → 交互控件 → 科普导览（与 scripts/build.mjs 的 INLINE_ORDER 一致）
+  const hudAt = html.indexOf('SglsHud')
+  const ctlAt = html.indexOf('SglsControls')
+  const tourAt = html.indexOf('SglsTour')
+  assert(hudAt > 0 && ctlAt > hudAt && tourAt > ctlAt,
+    `${label} 中文化/控件/导览的内联顺序不对：HUD ${hudAt} → 控件 ${ctlAt} → 导览 ${tourAt}`)
 
   // (b) 零外链依赖
   for (const [re, what] of [
@@ -282,7 +295,9 @@ function auditBundle(html, label) {
 
   // (c) 每一个内联 <script> 块都必须能无错编译（没有未转义的 </script>、没有语法错误）
   const blocks = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
-  assert(blocks.length >= 16, `${label} 内联脚本块数量异常：${blocks.length}`)
+  // Issue #20：新增 src/tour-sgls.js 后共 17 个脚本块（three / des / look / kit / 5×kit-* /
+  // world / world-sgls / app / energy / spec / hud / controls / tour）
+  assert(blocks.length >= 17, `${label} 内联脚本块数量异常：${blocks.length}（含科普导览应 ≥ 17）`)
   let bytes = 0
   blocks.forEach((m, i) => {
     bytes += m[1].length
@@ -293,7 +308,17 @@ function auditBundle(html, label) {
     }
   })
   const styleBlocks = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)]
-  assert(styleBlocks.length === 3, `${label} 内联样式块应为 3 个（hud.css + hud-sgls.css + controls-sgls.css），实际 ${styleBlocks.length}`)
+  // Issue #20：4 个样式块 = hud.css + hud-sgls.css + controls-sgls.css + tour-sgls.css
+  assert(styleBlocks.length === 4,
+    `${label} 内联样式块应为 4 个（hud.css + hud-sgls.css + controls-sgls.css + tour-sgls.css），实际 ${styleBlocks.length}`)
+  // 样式顺序：基础 HUD → 监控卡 → 调控面板 → 科普导览
+  const styleText = styleBlocks.map((m) => m[1])
+  const styleAt = (needle) => styleText.findIndex((css) => css.includes(needle))
+  const sHud = styleAt('#sgls-monitor')
+  const sCtl = styleAt('.sgls-ctl')
+  const sTour = styleAt('.sgls-tour')
+  assert(sHud > 0 && sCtl > sHud && sTour > sCtl,
+    `${label} 样式块顺序不对：监控 ${sHud} → 调控 ${sCtl} → 导览 ${sTour}`)
   return { scripts: blocks.length, styles: styleBlocks.length, scriptBytes: bytes, bytes: html.length }
 }
 
