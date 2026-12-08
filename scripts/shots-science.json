@@ -1,0 +1,8 @@
+[
+  { "t": 0, "js": "window.factory.tour.setVideoMode(true); window.factory.tour.start()" },
+  { "t": 8, "js": "window.factory.tour.go(1)" },
+  { "t": 15, "js": "window.factory.tour.go(2)" },
+  { "t": 22, "js": "window.factory.tour.go(3)" },
+  { "t": 29, "js": "window.factory.tour.go(4)" },
+  { "t": 37, "js": "window.factory.tour.go(5)" }
+]

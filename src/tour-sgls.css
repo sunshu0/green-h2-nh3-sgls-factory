@@ -1,0 +1,94 @@
+.sgls-tour [hidden] { display: none; }
+
+.sgls-tour-bottom {
+  position: fixed;
+  z-index: 4;
+  inset: auto 12px 8px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+  font-family: var(--fs-sans, system-ui, sans-serif);
+}
+
+.sgls-tour-card,
+.sgls-tour-controls,
+.sgls-tour-energy {
+  color: #f2faf6;
+  background: rgba(18, 37, 34, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 6px 20px rgba(12, 30, 26, 0.22);
+}
+
+.sgls-tour-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  pointer-events: auto;
+}
+
+.sgls-tour-controls button {
+  padding: 5px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  font: 600 12px/1.2 var(--fs-sans, system-ui, sans-serif);
+  cursor: pointer;
+}
+
+.sgls-tour-controls button:hover:not(:disabled),
+.sgls-tour-controls button[aria-pressed="true"] { background: #35574d; }
+.sgls-tour-controls button:focus-visible { outline: 2px solid #abe3c1; outline-offset: -2px; }
+.sgls-tour-controls button:disabled { opacity: 0.45; cursor: default; }
+
+.sgls-tour-card {
+  box-sizing: border-box;
+  width: min(620px, 100%);
+  padding: 11px 16px;
+  border-radius: 12px;
+  pointer-events: auto;
+}
+
+.sgls-tour-card h2 { margin: 0; font-size: clamp(15px, 2vw, 21px); line-height: 1.3; }
+.sgls-tour-card p { margin: 4px 0; font-size: clamp(12px, 1.5vw, 15px); line-height: 1.5; }
+.sgls-tour-card strong { color: #abe3c1; font-size: clamp(12px, 1.5vw, 15px); font-variant-numeric: tabular-nums; }
+
+/* Keep active captions above the speed controls in the engineering view. */
+body:not(.sgls-video-mode) .sgls-tour-bottom:has(.sgls-tour-card:not([hidden])) { bottom: 78px; }
+body:not(.sgls-video-mode) .sgls-tour-controls { min-height: 24px; box-sizing: border-box; }
+
+.sgls-tour-energy {
+  position: fixed;
+  z-index: 4;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 8px 14px;
+  border-radius: 18px;
+  white-space: nowrap;
+  overflow-x: auto;
+  font: 600 clamp(12px, 1.3vw, 16px)/1.35 var(--fs-sans, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+
+.sgls-video-mode .fs-panel,
+.sgls-video-mode #sgls-hud,
+.sgls-video-mode #sgls-monitor,
+.sgls-video-mode .fs-frame,
+.sgls-video-mode .fs-prompt,
+.sgls-video-mode .fs-speed,
+.sgls-video-mode.fs-film .sgls-tour-controls { display: none; }
+
+.sgls-video-mode .sgls-tour-bottom { bottom: 14px; }
+.sgls-video-mode .sgls-tour-card { width: min(760px, 100%); text-align: center; }
+
+@media (max-width: 480px) {
+  .sgls-tour-controls button { padding-inline: 4px; font-size: 11px; }
+  .sgls-tour-energy { top: 8px; }
+}

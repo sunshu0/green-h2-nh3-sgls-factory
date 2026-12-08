@@ -39,6 +39,7 @@ const INLINE_ORDER = [
   { kind: 'style', file: 'runtime/hud.css', required: true },
   { kind: 'style', file: 'src/hud-sgls.css', required: false },
   { kind: 'style', file: 'src/controls-sgls.css', required: false },
+  { kind: 'style', file: 'src/tour-sgls.css', required: false },
 
   { kind: 'script', file: 'vendor/three.bundle.js', required: true },
   { kind: 'script', file: 'runtime/des.js', required: true },
@@ -56,6 +57,7 @@ const INLINE_ORDER = [
   { kind: 'script', file: '@spec', required: true },
   { kind: 'script', file: 'src/hud-sgls.js', required: false },
   { kind: 'script', file: 'src/controls-sgls.js', required: false },
+  { kind: 'script', file: 'src/tour-sgls.js', required: false },
 ]
 
 const inlined = [] // 实际内联进去的条目（按出现顺序），供顺序校验与日志
