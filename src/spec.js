@@ -252,7 +252,10 @@
       ct: 2877, // 6 MW 机组发 1 个 4.795 MWh 脉冲
       cv: 0.15,
       batch: 1,
-      perMachine: 1,
+      at: [0, 0],
+      operators: 0,
+      reserve: 1,
+      perMachine: 10,
       servers: 20,
       buffer: 24,
       mtbf: 2000 * 3600,
@@ -271,7 +274,10 @@
       ct: 631, // 8.33 MWac 阵列块发 1 个 1.461 MWh 脉冲
       cv: 0.04,
       batch: 1,
-      perMachine: 1,
+      at: [0, 1],
+      operators: 0,
+      reserve: 1,
+      perMachine: 4,
       servers: 8,
       buffer: 24,
       mtbf: 8000 * 3600,
@@ -290,7 +296,9 @@
       ct: 375, // 60 MW 汇集通道处理 1 个 6.256 MWh 汇流脉冲
       cv: 0.02,
       batch: 1,
-      perMachine: 1,
+      at: [1, 0],
+      reserve: 1,
+      perMachine: 2,
       servers: 2, // 对应 2 × 90 MVA 主变
       buffer: 16,
       mtbf: 5000 * 3600,
@@ -309,7 +317,9 @@
       ct: 3330, // 5 MW 模组产 89 kg H2 需 4.625 MWh
       cv: 0.03,
       batch: 1,
-      perMachine: 1,
+      at: [2, 0],
+      reserve: 1,
+      perMachine: 6,
       servers: 12,
       buffer: 8,
       mtbf: 2000 * 3600,
@@ -328,7 +338,10 @@
       ct: 320, // 1000 kg/h 隔膜压缩机压 89 kg
       cv: 0.05,
       batch: 1,
-      perMachine: 1,
+      at: [3, 0],
+      operators: 0,
+      reserve: 1,
+      perMachine: 2,
       servers: 2,
       buffer: 48,
       mtbf: 2000 * 3600,
@@ -347,7 +360,9 @@
       ct: 480, // 3.1 t/h N2 冷箱产 411 kg
       cv: 0.02,
       batch: 1,
-      perMachine: 1,
+      at: [2, 1],
+      reserve: 1,
+      perMachine: 2,
       servers: 2,
       buffer: 24,
       mtbf: 6000 * 3600,
@@ -366,6 +381,8 @@
       ct: 240, // 7.5 t/h 合成塔产 0.5 t NH3
       cv: 0.03,
       batch: 1,
+      at: [3, 1],
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 24,
@@ -385,6 +402,9 @@
       ct: 220, // 8.2 t/h 液氨泵 + 质检稳压
       cv: 0.03,
       batch: 1,
+      at: [4, 1],
+      operators: 0,
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 40,
@@ -404,6 +424,8 @@
       ct: 10800, // 25 t 槽车装车 3 h（含质检/计量/过磅）
       cv: 0.1,
       batch: 50, // 25 t = 50 token
+      at: [4, 2],
+      reserve: 1,
       perMachine: 1,
       servers: 1,
       buffer: 60, // 必须 ≥ batch(50)，否则整线死锁（文档 §7.2）
@@ -428,10 +450,9 @@
     demand: { perDay },
     calendar: { shifts: 3, hoursPerShift: 8, startHour: 0 },
     sizing: { targetUtil: 0.85 },
-    release: 'capacity',
+    release: 'takt',
+    openAir: true,
     seed: 11,
-
-    layout: { maxCols: 7 }, // 7 列：wind/solar/asu → bess → 电解 → 储氢 → 合成 → 储氨 → 外输
 
     stations,
     stages,

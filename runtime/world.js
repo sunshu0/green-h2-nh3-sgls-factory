@@ -128,6 +128,7 @@
       this.t = 0
       this.vis = new Map()
       this.edges = {}
+      this.openAir = plan.spec.openAir === true
       this.st = {}
       this.build()
     }
@@ -205,14 +206,14 @@
       S.inPort = V(-W / 2, y, S.zs)
       S.outPort = V(W / 2, y, S.zs)
       const conv = K.group(g)
-      if (!I.inline) K.conveyor(conv, [V(-W / 2, 0, S.zs), V(W / 2, 0, S.zs)], { y, color: '#5a6a73' })
+      if (!this.openAir && !I.inline) K.conveyor(conv, [V(-W / 2, 0, S.zs), V(W / 2, 0, S.zs)], { y, color: '#5a6a73' })
       // join stations: one inlet per input, spread along z
       const ins = s.after.length ? s.after : ['$src']
       ins.forEach((p, i) => {
         const dz = ins.length > 1 ? (i - (ins.length - 1) / 2) * 1.4 : 0
         const port = V(-W / 2 - 0.0, y, S.zs + dz)
         S.ports[p] = port
-        if (dz) K.conveyor(conv, [V(-W / 2 - 0.0, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs)], { y })
+        if (!this.openAir && dz) K.conveyor(conv, [V(-W / 2 - 0.0, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs + dz), V(-W / 2 + 0.6, 0, S.zs)], { y })
       })
       // scrap bin for stations that reject
       if (s.yield < 1) {
@@ -243,22 +244,24 @@
       m.side = sl.side
       m.zLane = sl.z
       wrap.add(m.g)
-      const conv = K.group(wrap)
-      if (I.inline) {
-        const ent = V(sl.x + m.entry.x, y, sl.z), exi = V(sl.x + m.exit.x, y, sl.z)
-        if (Math.abs(sl.z - S.zs) > 0.01) {
-          K.conveyor(conv, [V(-W / 2, 0, S.zs), V(-W / 2 + 0.7, 0, S.zs), V(-W / 2 + 0.7, 0, sl.z), V(ent.x, 0, sl.z)], { y })
-          K.conveyor(conv, [V(exi.x, 0, sl.z), V(W / 2 - 0.7, 0, sl.z), V(W / 2 - 0.7, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+      if (!this.openAir) {
+        const conv = K.group(wrap)
+        if (I.inline) {
+          const ent = V(sl.x + m.entry.x, y, sl.z), exi = V(sl.x + m.exit.x, y, sl.z)
+          if (Math.abs(sl.z - S.zs) > 0.01) {
+            K.conveyor(conv, [V(-W / 2, 0, S.zs), V(-W / 2 + 0.7, 0, S.zs), V(-W / 2 + 0.7, 0, sl.z), V(ent.x, 0, sl.z)], { y })
+            K.conveyor(conv, [V(exi.x, 0, sl.z), V(W / 2 - 0.7, 0, sl.z), V(W / 2 - 0.7, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          } else {
+            K.conveyor(conv, [V(-W / 2, 0, S.zs), V(ent.x, 0, S.zs)], { y })
+            K.conveyor(conv, [V(exi.x, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          }
         } else {
-          K.conveyor(conv, [V(-W / 2, 0, S.zs), V(ent.x, 0, S.zs)], { y })
-          K.conveyor(conv, [V(exi.x, 0, S.zs), V(W / 2, 0, S.zs)], { y })
+          const ent = this._entryLocal(m)
+          K.box(conv, 0.5, 0.05, Math.abs(ent.z - S.zs), K.paint('#8b949b', 0.5, 0.3), ent.x, y - 0.05, (ent.z + S.zs) / 2, { r: 0.01 })
+          for (const sz of [0.3, 0.7]) K.box(conv, 0.05, y - 0.05, 0.05, K.paint('#3a3f44', 0.6), ent.x, 0, S.zs + (ent.z - S.zs) * sz, { r: 0 })
         }
-      } else {
-        const ent = this._entryLocal(m)
-        K.box(conv, 0.5, 0.05, Math.abs(ent.z - S.zs), K.paint('#8b949b', 0.5, 0.3), ent.x, y - 0.05, (ent.z + S.zs) / 2, { r: 0.01 })
-        for (const sz of [0.3, 0.7]) K.box(conv, 0.05, y - 0.05, 0.05, K.paint('#3a3f44', 0.6), ent.x, 0, S.zs + (ent.z - S.zs) * sz, { r: 0 })
+        K.freeze(conv)
       }
-      K.freeze(conv)
       m.wrap = wrap
       m.pop = pop ? 0 : 1
       S.machines[k] = m
@@ -345,7 +348,7 @@
         pts = [p0, V(ex, BELT_Y, p0.z), V(ex, BELT_Y, p4.z), p4]
       }
       const route = new Route(pts)
-      const g = K.conveyor(this.root, pts.map((p) => V(p.x, 0, p.z)), { y: BELT_Y, color: '#4f5d66' })
+      const g = this.openAir ? K.group(this.root) : K.conveyor(this.root, pts.map((p) => V(p.x, 0, p.z)), { y: BELT_Y, color: '#4f5d66' })
       K.freeze(g)
       const cap = this.plan.byId[b].buffer
       this.edges[a + '>' + b] = { route, g, cap, from: a, to: b, sp: Math.min(0.95, Math.max(0.45, route.len / Math.max(1, Math.min(cap, 14)))) }
@@ -356,6 +359,8 @@
       const p0 = p4.clone().add(V(-3.2 * S.dir, 0, 0))
       const route = new Route([p0, p4])
       const g = K.group(this.root)
+      this.edges['$src>' + id] = { route, g, cap: 99, from: '$src', to: id, sp: 0.8, feeder: true }
+      if (this.openAir) return
       // a pallet of raw material at the start of the feeder
       const pal = K.group(g, p0.x - 0.8 * S.dir, 0, p0.z)
       K.pallet(pal, 0, 0, 0)
@@ -366,7 +371,6 @@
       for (let i = 0; i < 4; i++) for (let k = 0; k < 2; k++) { const pm = new T.Mesh(geo, m); pm.position.set(-0.28 + (i % 2) * 0.56, 0.14 + k * 0.4, -0.28 + Math.floor(i / 2) * 0.56); pm.scale.setScalar(0.8); pm.castShadow = true; pal.add(pm) }
       K.conveyor(g, [V(p0.x, 0, p0.z), V(p4.x, 0, p4.z)], { y: BELT_Y })
       K.freeze(g)
-      this.edges['$src>' + id] = { route, g, cap: 99, from: '$src', to: id, sp: 0.8, feeder: true }
       S.rawAt = V(pal.position.x, 0, pal.position.z)
     }
 
@@ -378,13 +382,12 @@
         xs.push(I.x - I.W / 2, I.x + I.W / 2)
         zs.push(I.z - I.D / 2, I.z + I.D / 2)
       }
-      for (const e of Object.values(this.edges)) for (const p of e.route.p) { xs.push(p.x); zs.push(p.z) }
+      if (!this.openAir) for (const e of Object.values(this.edges)) for (const p of e.route.p) { xs.push(p.x); zs.push(p.z) }
       this.lineBounds = { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) }
       const pad = 3
       const b = (this.bounds = { x0: Math.min(...xs) - pad - 3.5, x1: Math.max(...xs) + pad + 3, z0: Math.min(...zs) - pad - 1, z1: Math.max(...zs) + pad + 2.6 })
       const W = b.x1 - b.x0, D = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2
       const g = (this.hall = K.group(this.root))
-      const wallH = 7.5
       // floor
       const floorTex = K.noiseTex('#959a96', 20, 256, 1)
       floorTex.repeat.set(W / 9, D / 9)
@@ -403,76 +406,81 @@
       const tape = K.paint('#e3b23c', 0.6)
       K.box(g, W - 2, 0.01, 0.1, tape, cx, 0.004, b.z1 - 2.4, { r: 0 })
       K.box(g, W - 2, 0.01, 0.1, tape, cx, 0.004, b.z1 - 0.8, { r: 0 })
-      // walls: back and left full height with windows; right and front cut low (section)
-      const wallM = K.paint('#ece5d6', 0.75)
-      const cutM = K.paint('#b65f3c', 0.7)
       const trim = K.paint('#3d4a52', 0.5)
-      const winM = new T.MeshStandardMaterial({ color: '#b9d3dd', roughness: 0.08, metalness: 0.2, emissive: '#cfe6ef', emissiveIntensity: 0.25 })
-      const t = 0.35
-      // back wall with a ribbon of windows and two dock doors at the left
-      K.box(g, W, wallH, t, wallM, cx, 0, b.z0 - t / 2, { r: 0.02 })
-      for (let x = b.x0 + 2; x < b.x1 - 2.5; x += 3.2) K.box(g, 2.4, 1.3, 0.06, winM, x + 1.2, 4.6, b.z0 + 0.02, { r: 0 }).castShadow = false
-      K.box(g, W, 0.25, t + 0.06, trim, cx, wallH, b.z0 - t / 2, { r: 0.02 })
-      for (let x = b.x0 + 3; x < b.x1; x += 9) {
-        K.box(g, 0.45, wallH, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z0 + 0.25, { r: 0.02 })
-        K.box(g, 0.6, 0.5, 0.2, K.paint('#d2cdc0', 0.6), x, 0, b.z0 + 0.35, { r: 0.02 })
+      if (!this.openAir) {
+        // walls: back and left full height with windows; right and front cut low (section)
+        const wallH = 7.5
+        const wallM = K.paint('#ece5d6', 0.75)
+        const cutM = K.paint('#b65f3c', 0.7)
+        const winM = new T.MeshStandardMaterial({ color: '#b9d3dd', roughness: 0.08, metalness: 0.2, emissive: '#cfe6ef', emissiveIntensity: 0.25 })
+        const t = 0.35
+        // back wall with a ribbon of windows and two dock doors at the left
+        K.box(g, W, wallH, t, wallM, cx, 0, b.z0 - t / 2, { r: 0.02 })
+        for (let x = b.x0 + 2; x < b.x1 - 2.5; x += 3.2) K.box(g, 2.4, 1.3, 0.06, winM, x + 1.2, 4.6, b.z0 + 0.02, { r: 0 }).castShadow = false
+        K.box(g, W, 0.25, t + 0.06, trim, cx, wallH, b.z0 - t / 2, { r: 0.02 })
+        for (let x = b.x0 + 3; x < b.x1; x += 9) {
+          K.box(g, 0.45, wallH, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z0 + 0.25, { r: 0.02 })
+          K.box(g, 0.6, 0.5, 0.2, K.paint('#d2cdc0', 0.6), x, 0, b.z0 + 0.35, { r: 0.02 })
+        }
+        // left wall
+        K.box(g, t, wallH, D + t, wallM, b.x0 - t / 2, 0, cz - t / 2, { r: 0.02 })
+        K.box(g, t + 0.06, 0.25, D + t, trim, b.x0 - t / 2, wallH, cz - t / 2, { r: 0.02 })
+        for (let z = b.z0 + 3; z < b.z1 - 3; z += 5) {
+          // roller doors on the left wall: receiving
+          K.box(g, 0.08, 3.8, 3.4, K.paint('#9aa4ab', 0.45, 0.3), b.x0 + 0.05, 0, z + 1.6, { r: 0.02 })
+          for (let k = 0; k < 12; k++) K.box(g, 0.1, 0.03, 3.3, K.paint('#7d878e', 0.5, 0.3), b.x0 + 0.06, 0.3 + k * 0.3, z + 1.6, { r: 0 })
+          K.box(g, 0.2, 0.2, 3.7, K.paint(K.C.safety, 0.5), b.x0 + 0.1, 3.8, z + 1.6, { r: 0.02 })
+          break
+        }
+        // cut walls (front and right): wall stub with the cut face coloured like an architect's section
+        const cutH = 1.1
+        K.box(g, W + t, cutH, t, wallM, cx + t / 2, 0, b.z1 + t / 2, { r: 0.02 })
+        K.box(g, W + t, 0.02, t, cutM, cx + t / 2, cutH, b.z1 + t / 2, { r: 0 })
+        K.box(g, t, cutH, D, wallM, b.x1 + t / 2, 0, cz, { r: 0.02 })
+        K.box(g, t, 0.02, D, cutM, b.x1 + t / 2, cutH, cz, { r: 0 })
+        // columns cut at the same height along the front and right
+        for (let x = b.x0 + 3; x < b.x1; x += 9) K.box(g, 0.45, cutH + 0.25, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z1 + 0.1, { r: 0.02 })
+        // shipping dock opening on the right: gap in the stub wall and dock levellers
+        // receiving racks along the left wall, shipping lanes along the right
+        K.rack(g, b.x0 + 1.8, cz - D * 0.18, 2.6, 1.1, 3, 1.35, 0.8, 4).rotation.y = Math.PI / 2
+        K.rack(g, b.x0 + 1.8, cz + D * 0.18, 2.6, 1.1, 3, 1.35, 0.75, 5).rotation.y = Math.PI / 2
       }
-      // left wall
-      K.box(g, t, wallH, D + t, wallM, b.x0 - t / 2, 0, cz - t / 2, { r: 0.02 })
-      K.box(g, t + 0.06, 0.25, D + t, trim, b.x0 - t / 2, wallH, cz - t / 2, { r: 0.02 })
-      for (let z = b.z0 + 3; z < b.z1 - 3; z += 5) {
-        // roller doors on the left wall: receiving
-        K.box(g, 0.08, 3.8, 3.4, K.paint('#9aa4ab', 0.45, 0.3), b.x0 + 0.05, 0, z + 1.6, { r: 0.02 })
-        for (let k = 0; k < 12; k++) K.box(g, 0.1, 0.03, 3.3, K.paint('#7d878e', 0.5, 0.3), b.x0 + 0.06, 0.3 + k * 0.3, z + 1.6, { r: 0 })
-        K.box(g, 0.2, 0.2, 3.7, K.paint(K.C.safety, 0.5), b.x0 + 0.1, 3.8, z + 1.6, { r: 0.02 })
-        break
-      }
-      // cut walls (front and right): wall stub with the cut face coloured like an architect's section
-      const cutH = 1.1
-      K.box(g, W + t, cutH, t, wallM, cx + t / 2, 0, b.z1 + t / 2, { r: 0.02 })
-      K.box(g, W + t, 0.02, t, cutM, cx + t / 2, cutH, b.z1 + t / 2, { r: 0 })
-      K.box(g, t, cutH, D, wallM, b.x1 + t / 2, 0, cz, { r: 0.02 })
-      K.box(g, t, 0.02, D, cutM, b.x1 + t / 2, cutH, cz, { r: 0 })
-      // columns cut at the same height along the front and right
-      for (let x = b.x0 + 3; x < b.x1; x += 9) K.box(g, 0.45, cutH + 0.25, 0.45, K.paint('#4a5862', 0.5), x, 0, b.z1 + 0.1, { r: 0.02 })
-      // shipping dock opening on the right: gap in the stub wall and dock levellers
-      // receiving racks along the left wall, shipping lanes along the right
-      K.rack(g, b.x0 + 1.8, cz - D * 0.18, 2.6, 1.1, 3, 1.35, 0.8, 4).rotation.y = Math.PI / 2
-      K.rack(g, b.x0 + 1.8, cz + D * 0.18, 2.6, 1.1, 3, 1.35, 0.75, 5).rotation.y = Math.PI / 2
       // shipping: pallets that fill as units ship
       const sink = this.st[this.plan.sink]
       const so = this._w(sink, sink.outPort)
       const shipX = Math.min(b.x1 - 2.4, so.x + 3.2 * sink.dir), shipZ = so.z
-      const ship = K.group(this.root, shipX, 0, shipZ)
       this.shipAt = V(shipX, 0.3, shipZ)
-      K.conveyor(this.root, [V(so.x, 0, so.z), V(shipX - 0.9 * Math.sign(shipX - so.x || 1), 0, so.z)], { y: BELT_Y })
-      this.shipPallets = []
-      for (let i = 0; i < 3; i++) {
-        const p = K.group(ship, 0.4 * Math.sign(shipX - so.x || 1), 0, (i - 1) * 1.5)
-        K.pallet(p, 0, 0, 0)
-        this.shipPallets.push(p)
-      }
-      this.shipBoxGeo = K.product(this.plan.spec.stages && this.plan.spec.stages[this.plan.byId[this.plan.sink].stage] || { shape: 'box', color: '#c49a63' })
-      this.shipBoxMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 })
-      this.shipFill = new T.InstancedMesh(this.shipBoxGeo, this.shipBoxMat, 3 * 16)
-      this.shipFill.castShadow = true
-      this.shipFill.count = 0
-      ship.add(this.shipFill)
-      // office corner at the back right: glass box, desks, people
-      const ox = b.x1 - 4.2, oz = b.z0 + 2.6
-      const office = K.group(g, ox, 0, oz)
-      K.box(office, 6.2, 0.15, 3.8, K.paint('#cfc6b4', 0.8), 0, 0, 0, { r: 0.02 })
-      K.box(office, 6.2, 2.8, 0.05, K.glass('#cfe3ea', 0.3), 0, 0.15, 1.9, { r: 0 }).castShadow = false
-      K.box(office, 0.05, 2.8, 3.8, K.glass('#cfe3ea', 0.3), -3.1, 0.15, 0, { r: 0 }).castShadow = false
-      K.box(office, 6.3, 0.12, 3.9, trim, 0, 2.95, 0, { r: 0.02 })
-      for (let i = 0; i < 3; i++) {
-        K.box(office, 1.4, 0.05, 0.7, K.paint('#efe9dc', 0.6), -1.9 + i * 1.9, 0.9, 0.2, { r: 0.01 })
-        K.box(office, 0.5, 0.32, 0.03, K.screenMat(i % 2 ? 'bars' : 'graph', '#9be7ff'), -1.9 + i * 1.9, 0.95, -0.05, { r: 0.005 }).castShadow = false
-        const p = K.person(office, { seed: 90 + i, vest: '#5d7fa6' })
-        p.g.position.set(-1.9 + i * 1.9, 0.15, 0.85)
-        p.g.rotation.y = Math.PI
-        p.pose('stand', 0)
-        this._officePeople = (this._officePeople || []).concat(p)
+      if (!this.openAir) {
+        const ship = K.group(this.root, shipX, 0, shipZ)
+        K.conveyor(this.root, [V(so.x, 0, so.z), V(shipX - 0.9 * Math.sign(shipX - so.x || 1), 0, so.z)], { y: BELT_Y })
+        this.shipPallets = []
+        for (let i = 0; i < 3; i++) {
+          const p = K.group(ship, 0.4 * Math.sign(shipX - so.x || 1), 0, (i - 1) * 1.5)
+          K.pallet(p, 0, 0, 0)
+          this.shipPallets.push(p)
+        }
+        this.shipBoxGeo = K.product(this.plan.spec.stages && this.plan.spec.stages[this.plan.byId[this.plan.sink].stage] || { shape: 'box', color: '#c49a63' })
+        this.shipBoxMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 })
+        this.shipFill = new T.InstancedMesh(this.shipBoxGeo, this.shipBoxMat, 3 * 16)
+        this.shipFill.castShadow = true
+        this.shipFill.count = 0
+        ship.add(this.shipFill)
+        // office corner at the back right: glass box, desks, people
+        const ox = b.x1 - 4.2, oz = b.z0 + 2.6
+        const office = K.group(g, ox, 0, oz)
+        K.box(office, 6.2, 0.15, 3.8, K.paint('#cfc6b4', 0.8), 0, 0, 0, { r: 0.02 })
+        K.box(office, 6.2, 2.8, 0.05, K.glass('#cfe3ea', 0.3), 0, 0.15, 1.9, { r: 0 }).castShadow = false
+        K.box(office, 0.05, 2.8, 3.8, K.glass('#cfe3ea', 0.3), -3.1, 0.15, 0, { r: 0 }).castShadow = false
+        K.box(office, 6.3, 0.12, 3.9, trim, 0, 2.95, 0, { r: 0.02 })
+        for (let i = 0; i < 3; i++) {
+          K.box(office, 1.4, 0.05, 0.7, K.paint('#efe9dc', 0.6), -1.9 + i * 1.9, 0.9, 0.2, { r: 0.01 })
+          K.box(office, 0.5, 0.32, 0.03, K.screenMat(i % 2 ? 'bars' : 'graph', '#9be7ff'), -1.9 + i * 1.9, 0.95, -0.05, { r: 0.005 }).castShadow = false
+          const p = K.person(office, { seed: 90 + i, vest: '#5d7fa6' })
+          p.g.position.set(-1.9 + i * 1.9, 0.15, 0.85)
+          p.g.rotation.y = Math.PI
+          p.pose('stand', 0)
+          this._officePeople = (this._officePeople || []).concat(p)
+        }
       }
       // yard, grass, base
       const yardM = K.paint('#7b7d7f', 0.9)
@@ -497,21 +505,23 @@
       const line = K.paint('#f3efe4', 0.6)
       for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) K.box(g, 0.08, 0.01, 4.6, line, b.x0 + 1.5 + i * 2.8, 0.04, b.z1 + 5.6, { r: 0 })
       for (let i = 0; i < 4; i++) K.box(g, 3.0, 0.01, 0.1, line, b.x1 + 9, 0.04, b.z0 + 3 + i * 4.2, { r: 0 })
-      // trucks at the shipping doors, cars in the lot
       const r = FS.rng(5)
-      const trucks = Math.max(1, Math.min(3, Math.floor(D / 9)))
-      for (let i = 0; i < trucks; i++) {
-        const tr = K.truck(g, ['#3e6ea6', '#c7473a', '#2e7d83'][i % 3], ['#f2efe8', '#e7e2d6', '#dfe5e8'][i % 3])
-        tr.rotation.y = Math.PI
-        tr.position.set(b.x1 + 2.5 + 12.2, 0, b.z0 + 4.5 + i * 5.2)
-        tr.scale.setScalar(1)
-      }
-      const carCols = ['#c7473a', '#3e6ea6', '#e9e4d8', '#2b2e33', '#eab33b', '#6f8f7a', '#a7adb3']
-      for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) {
-        if (r() < 0.3) continue
-        const c = K.car(g, carCols[Math.floor(r() * carCols.length)])
-        c.rotation.y = Math.PI / 2
-        c.position.set(b.x0 + 2.9 + i * 2.8, 0, b.z1 + 5.6 + (r() - 0.5) * 0.2)
+      if (!this.openAir) {
+        // trucks at the shipping doors, cars in the lot
+        const trucks = Math.max(1, Math.min(3, Math.floor(D / 9)))
+        for (let i = 0; i < trucks; i++) {
+          const tr = K.truck(g, ['#3e6ea6', '#c7473a', '#2e7d83'][i % 3], ['#f2efe8', '#e7e2d6', '#dfe5e8'][i % 3])
+          tr.rotation.y = Math.PI
+          tr.position.set(b.x1 + 2.5 + 12.2, 0, b.z0 + 4.5 + i * 5.2)
+          tr.scale.setScalar(1)
+        }
+        const carCols = ['#c7473a', '#3e6ea6', '#e9e4d8', '#2b2e33', '#eab33b', '#6f8f7a', '#a7adb3']
+        for (let i = 0; i < Math.floor(W * 0.55 / 2.8); i++) {
+          if (r() < 0.3) continue
+          const c = K.car(g, carCols[Math.floor(r() * carCols.length)])
+          c.rotation.y = Math.PI / 2
+          c.position.set(b.x0 + 2.9 + i * 2.8, 0, b.z1 + 5.6 + (r() - 0.5) * 0.2)
+        }
       }
       // trees along the front and the left, and a hedge line
       for (let i = 0; i < 14; i++) {
@@ -521,29 +531,31 @@
       }
       for (let i = 0; i < 7; i++) K.tree(g, bx0 + 3 + r() * 6, b.z0 + (D * i) / 6 + r() * 2, 0.9 + r() * 0.5, Math.floor(r() * 4))
       for (let i = 0; i < 6; i++) K.tree(g, b.x0 + (W * i) / 5 + r() * 3, bz0 + 4 + r() * 3, 0.9 + r() * 0.6, Math.floor(r() * 4))
-      // a sign by the entrance with the factory name
-      const sc = document.createElement('canvas')
-      sc.width = 1024; sc.height = 256
-      const sx = sc.getContext('2d')
-      sx.fillStyle = '#26282b'
-      sx.fillRect(0, 0, 1024, 256)
-      sx.fillStyle = '#f4efe4'
-      sx.font = '700 92px ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif'
-      sx.textBaseline = 'middle'
-      sx.fillText((this.plan.spec.sign || this.plan.spec.title || 'Factory').toUpperCase().slice(0, 18), 40, 110)
-      sx.font = '500 44px ui-monospace, Menlo, monospace'
-      sx.fillStyle = '#e3b23c'
-      sx.fillText((this.plan.spec.signSub || FS.fmt(this.plan.perDay) + ' ' + (this.plan.spec.product.unit || 'units') + ' / day').toUpperCase(), 44, 200)
-      const st = new T.CanvasTexture(sc)
-      st.colorSpace = T.SRGBColorSpace
-      st.anisotropy = 8
-      const sign = K.group(g, b.x0 + W * 0.7, 0, b.z1 + 3.2)
-      K.box(sign, 0.15, 1.2, 0.15, trim, -2.2, 0, 0)
-      K.box(sign, 0.15, 1.2, 0.15, trim, 2.2, 0, 0)
-      const sm = new T.Mesh(new T.BoxGeometry(5.2, 1.3, 0.2), [trim, trim, trim, trim, new T.MeshStandardMaterial({ map: st, roughness: 0.5 }), trim])
-      sm.position.set(0, 1.85, 0)
-      sm.castShadow = true
-      sign.add(sm)
+      if (!this.openAir) {
+        // a sign by the entrance with the factory name
+        const sc = document.createElement('canvas')
+        sc.width = 1024; sc.height = 256
+        const sx = sc.getContext('2d')
+        sx.fillStyle = '#26282b'
+        sx.fillRect(0, 0, 1024, 256)
+        sx.fillStyle = '#f4efe4'
+        sx.font = '700 92px ui-sans-serif, -apple-system, Helvetica, Arial, sans-serif'
+        sx.textBaseline = 'middle'
+        sx.fillText((this.plan.spec.sign || this.plan.spec.title || 'Factory').toUpperCase().slice(0, 18), 40, 110)
+        sx.font = '500 44px ui-monospace, Menlo, monospace'
+        sx.fillStyle = '#e3b23c'
+        sx.fillText((this.plan.spec.signSub || FS.fmt(this.plan.perDay) + ' ' + (this.plan.spec.product.unit || 'units') + ' / day').toUpperCase(), 44, 200)
+        const st = new T.CanvasTexture(sc)
+        st.colorSpace = T.SRGBColorSpace
+        st.anisotropy = 8
+        const sign = K.group(g, b.x0 + W * 0.7, 0, b.z1 + 3.2)
+        K.box(sign, 0.15, 1.2, 0.15, trim, -2.2, 0, 0)
+        K.box(sign, 0.15, 1.2, 0.15, trim, 2.2, 0, 0)
+        const sm = new T.Mesh(new T.BoxGeometry(5.2, 1.3, 0.2), [trim, trim, trim, trim, new T.MeshStandardMaterial({ map: st, roughness: 0.5 }), trim])
+        sm.position.set(0, 1.85, 0)
+        sm.castShadow = true
+        sign.add(sm)
+      }
       K.freeze(g)
       // the table under the diorama
       const table = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshStandardMaterial({ color: this.look.tableColor || '#d9d1c2', roughness: 0.92 }))
@@ -557,6 +569,7 @@
 
     /* ---- clutter that makes a hall read as a working floor: pallets, racks, carts, drums */
     _props() {
+      if (this.openAir) return
       const b = this.bounds
       const occ = []
       for (const S of Object.values(this.st)) occ.push([S.I.x - S.I.W / 2 - 1.2, S.I.x + S.I.W / 2 + 1.2, S.I.z - S.I.D / 2 - 1.2, S.I.z + S.I.D / 2 + 1.2])
@@ -626,6 +639,8 @@
     _people() {
       const b = this.bounds
       this.walkers = []
+      this.lifts = []
+      this.amrs = []
       const r = FS.rng(21)
       // operators beside side machines, one per two machines
       for (const S of Object.values(this.st)) {
@@ -643,12 +658,12 @@
         }
       }
       // walkers on the front walkway
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (this.openAir ? 2 : 4); i++) {
         const p = K.person(this.root, { seed: 300 + i })
         this.walkers.push({ p, kind: 'walk', z: b.z1 - 1.6 + (r() - 0.5) * 0.5, x0: b.x0 + 2, x1: b.x1 - 2, u: r(), v: 0.035 + r() * 0.02, dir: r() < 0.5 ? 1 : -1 })
       }
       // forklifts between the receiving racks and the raw feeders
-      this.lifts = []
+      if (this.openAir) return
       const srcs = Object.values(this.st).filter((S) => S.rawAt)
       for (let i = 0; i < Math.min(2, srcs.length + 1); i++) {
         const f = K.forklift(this.root, i ? K.C.yellow : K.C.orange)
@@ -656,7 +671,6 @@
         this.lifts.push({ f, a: V(b.x0 + 4.2, 0, S ? S.rawAt.z + (i ? 1.5 : -1.5) : 0), b: S ? S.rawAt.clone().add(V(-1.8, 0, i ? 1.6 : -1.6)) : V(0, 0, 0), u: i * 0.5 })
       }
       // AMRs on a loop around the line
-      this.amrs = []
       const loop = new Route([V(b.x0 + 4, 0, b.z1 - 3.3), V(b.x1 - 4, 0, b.z1 - 3.3), V(b.x1 - 4, 0, b.z0 + 2.4), V(b.x0 + 4, 0, b.z0 + 2.4), V(b.x0 + 4, 0, b.z1 - 3.3)])
       this.amrLoop = loop
       for (let i = 0; i < 3; i++) {
@@ -836,6 +850,7 @@
       }
       for (const id of dead) this.vis.delete(id)
       for (const im of Object.values(this.stageMesh)) im.instanceMatrix.needsUpdate = true
+      if (!this.shipFill) return
       // shipping pallets fill up and get taken away
       const shipped = this._shipped || 0
       const per = 12

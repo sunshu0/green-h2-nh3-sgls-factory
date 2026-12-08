@@ -158,9 +158,6 @@
    * 全景相机取景（Issue #16）
    * ------------------------------------------------------------------ */
 
-  /** 场内最高设备的包络高度：风机塔筒 + 机舱 ≈ 9 m，厂房墙 7.5 m，取 10 m 做安全余量。 */
-  const SCENE_HEIGHT = 10
-
   /**
    * 左右 HUD 面板 + 顶部提示条 + 底部速度条在视口里占掉的像素。
    * 面板本身是固定像素宽（src/hud-sgls.css / runtime/hud.css），这里只在极窄视口下
@@ -404,8 +401,7 @@
       powerLines: [],
       pipeRacks: [],
       externalBuildings: [],
-      decor: { turbines: [], solar: [], bess: [] },
-      counts: { powerLines: 0, pipeRacks: 0, externalBuildings: 0, decorTurbines: 0, decorSolar: 0, decorBess: 0 },
+      counts: { powerLines: 0, pipeRacks: 0, externalBuildings: 0 },
       framing: null,
       windowLevel: 0.22,
       t: 0,
@@ -438,22 +434,12 @@
     const NH3 = boxes.nh3_storage || null
     const EXP = boxes.outbound_export || null
 
-    // 沙盘底盘上的三圈草坪（左 / 后 / 右），全部向内收 2.2 m 留出沙盘边缘
-    const leftRing = {
-      x0: base.x0 + 2.2, x1: b.x0 - 2.2,
-      z0: base.z0 + 2.2, z1: base.z1 - 2.2,
-    }
-    const backRing = {
-      x0: base.x0 + 2.2, x1: base.x1 - 2.2,
-      z0: base.z0 + 2.2, z1: b.z0 - 2.2,
-    }
-
     /* -------------------------------------------------------------- 1. 室内地坪功能分区色带 */
     try {
       const bands = []
       const bandG = K.group(root)
       const selfBoxes = stationBoxes(world)
-      const obstacles = edgeObstacles(world)
+      const obstacles = world.openAir ? [] : edgeObstacles(world)
       const hallRect = { x0: b.x0 + 0.3, x1: b.x1 - 0.3, z0: b.z0 + 0.3, z1: b.z1 - 0.3 }
       const mats = {
         wind: K.paint(PAL.grass, 0.75, 0.02),
@@ -490,103 +476,11 @@
       warn(e)
     }
 
-    /* -------------------------------------------------------------- 2. 源网储户外景观区 */
-    let windPad = null, solarPad = null, bessPad = null
-    try {
-      // 风电绿地垫层：底盘左环，z 对齐 wind_gen 真实包围盒
-      if (W && leftRing.x1 - leftRing.x0 > 6 && leftRing.z1 - leftRing.z0 > 14) {
-        windPad = {
-          x0: leftRing.x0, x1: leftRing.x1,
-          z0: clampNum(W.z0 - 3, leftRing.z0, leftRing.z1 - 14),
-          z1: clampNum(W.z1 + 3, leftRing.z0 + 14, leftRing.z1),
-        }
-        const mat = groundMaterial(PAL.grass, 16, windPad.x1 - windPad.x0, windPad.z1 - windPad.z0)
-        const inner = groundMaterial(PAL.gravelDark, 14, 8, 8)
-        padWithFence(root, windPad, mat, { inner })
-        // 微缩装饰风机小阵（2 × 2，按垫层尺寸自适应）
-        const cols = 2, rows = 2
-        const scale = 0.62
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            const fx = cols === 1 ? (windPad.x0 + windPad.x1) / 2 : windPad.x0 + 3.2 + (windPad.x1 - windPad.x0 - 6.4) * (c / (cols - 1))
-            const fz = rows === 1 ? (windPad.z0 + windPad.z1) / 2 : windPad.z0 + 4.2 + (windPad.z1 - windPad.z0 - 8.4) * (r / (rows - 1))
-            const m = K.build('wind_turbine', { color: PAL.body, accent: '#3f9a8f', seed: 500 + r * 2 + c })
-            m.g.position.set(fx, 0.07, fz)
-            m.g.scale.setScalar(scale)
-            m.g.rotation.y = (r + c) % 2 ? 0.45 : -0.35
-            overlay.decor.turbines.push(m)
-          }
-        }
-        // 集电升压小箱变
-        const kiosk = K.group(root, (windPad.x0 + windPad.x1) / 2, 0.07, windPad.z1 - 2.0)
-        K.box(kiosk, 1.6, 1.1, 1.1, K.paint(PAL.body2, 0.6), 0, 0, 0, { r: 0.03 })
-        K.box(kiosk, 1.7, 0.08, 1.2, K.paint(PAL.graphite, 0.6), 0, 1.1, 0, { r: 0.02 })
-        try { K.freeze(kiosk) } catch (e) { warn(e) }
-      }
-      // 光伏灰碎石区：底盘后环，x 对齐 solar_gen 真实包围盒
-      if (S && backRing.z1 - backRing.z0 > 6) {
-        const half = 2.0
-        solarPad = clampRect({ x0: S.x0 - half, x1: S.x1 + half, z0: backRing.z0, z1: backRing.z1 }, backRing)
-        if (solarPad) {
-          const mat = groundMaterial(PAL.gravel, 20, solarPad.x1 - solarPad.x0, solarPad.z1 - solarPad.z0)
-          padWithFence(root, solarPad, mat, {})
-          const cols = 4, rows = 2
-          const scale = 0.55
-          for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-              const ax = solarPad.x0 + 3.0 + (solarPad.x1 - solarPad.x0 - 6.0) * (cols === 1 ? 0.5 : c / (cols - 1))
-              const az = solarPad.z0 + 2.8 + (solarPad.z1 - solarPad.z0 - 5.6) * (rows === 1 ? 0.5 : r / (rows - 1))
-              const m = K.build('solar_array', { color: '#2f5f8a', accent: '#eab33b', seed: 620 + r * 4 + c })
-              m.g.position.set(ax, 0.07, az)
-              m.g.scale.setScalar(scale)
-              m.g.rotation.y = Math.PI
-              overlay.decor.solar.push(m)
-            }
-          }
-        }
-      }
-      // 储能 / 升压安全黄线区：底盘左环靠前，独立 bess_container 方阵
-      const bessTop = windPad ? windPad.z1 + 2.2 : leftRing.z0 + 2
-      if (BESS && leftRing.z1 - bessTop > 10 && leftRing.x1 - leftRing.x0 > 6) {
-        // 前端留出 8 m 草坪，避开沙盘前沿那排装饰树
-        const bessBottom = Math.min(leftRing.z1, b.z1 + 16)
-        bessPad = clampRect({ x0: leftRing.x0, x1: leftRing.x1, z0: bessTop, z1: bessBottom }, leftRing)
-        if (bessPad) {
-          const mat = groundMaterial(PAL.concrete, 12, bessPad.x1 - bessPad.x0, bessPad.z1 - bessPad.z0)
-          padWithFence(root, bessPad, mat, {})
-          // 安全黄线（铺在混凝土面层上）
-          const line = K.paint(PAL.hazard, 0.5, 0.05)
-          const lw = 0.18
-          K.box(root, bessPad.x1 - bessPad.x0 - 2.0, 0.012, lw, line, (bessPad.x0 + bessPad.x1) / 2, 0.075, bessPad.z0 + 1.0, { r: 0 })
-          K.box(root, bessPad.x1 - bessPad.x0 - 2.0, 0.012, lw, line, (bessPad.x0 + bessPad.x1) / 2, 0.075, bessPad.z1 - 1.0, { r: 0 })
-          K.box(root, lw, 0.012, bessPad.z1 - bessPad.z0 - 2.0, line, bessPad.x0 + 1.0, 0.075, (bessPad.z0 + bessPad.z1) / 2, { r: 0 })
-          K.box(root, lw, 0.012, bessPad.z1 - bessPad.z0 - 2.0, line, bessPad.x1 - 1.0, 0.075, (bessPad.z0 + bessPad.z1) / 2, { r: 0 })
-          // 3 座预制舱（2 + 1 布置）
-          const spots = [
-            { x: bessPad.x0 + 4.2, z: bessPad.z0 + 5.0, ry: Math.PI / 2 },
-            { x: bessPad.x0 + 4.2, z: bessPad.z0 + 9.6, ry: Math.PI / 2 },
-            { x: bessPad.x0 + 8.4, z: bessPad.z1 - 6.0, ry: 0 },
-          ]
-          for (let i = 0; i < spots.length; i++) {
-            const sp = spots[i]
-            const m = K.build('bess_container', { color: PAL.body, accent: '#3f9a8f', seed: 720 + i })
-            m.g.position.set(sp.x, 0.07, sp.z)
-            m.g.scale.setScalar(0.58)
-            m.g.rotation.y = sp.ry
-            overlay.decor.bess.push(m)
-          }
-        }
-      }
-    } catch (e) {
-      warn(e)
-    }
-
     /* -------------------------------------------------------------- 3. 对外送电走廊与受端工业园区 */
     let parkPad = null
     try {
-      if (EXP && b.x1 + 20 < base.x1 - 4 && base.z1 - base.z0 > 20) {
-        // 受端园区贴着外输枢纽的出线方向（z 对齐 outbound_export 包围盒），不铺到厂房背后
-        const parkZ0 = clampNum(EXP.z0 - 4, base.z0 + 4, base.z1 - 32)
+      if (BESS && b.x1 + 20 < base.x1 - 4 && base.z1 - base.z0 > 20) {
+        const parkZ0 = clampNum(BESS.cz - 8.5, base.z0 + 4, base.z1 - 32)
         parkPad = clampRect({
           x0: b.x1 + 18,
           x1: base.x1 - 2.4,
@@ -656,33 +550,33 @@
     try {
       // 风电场汇集点 → 升压变电站 → 电解制氢区（全部走在厂房净空内，避开机台包围盒）
       if (W && BESS) {
-        addPowerLine([
-          [W.x1 + 0.4, 3.1, W.cz],
-          [W.x1 + 4.6, 3.5, W.cz],
-          [BESS.cx, 3.5, BESS.z1 - 2.2],
-        ], { beads: 7, sag: 0.34 }, 'wind')
+        addPowerLine([[W.x1 + 0.4, 3.1, W.cz], [BESS.x0 - 0.4, 3.5, BESS.cz]], { beads: 7, sag: 0.34 }, 'wind')
       }
       if (S && BESS) {
-        addPowerLine([
-          [S.x1 + 0.4, 3.1, S.cz],
-          [S.x1 + 7.0, 3.4, S.cz],
-          [S.x1 + 10.0, 3.4, BESS.z0 - 3.0],
-          [BESS.cx - 2.0, 3.4, BESS.z0 - 1.4],
-        ], { beads: 8, sag: 0.38 }, 'solar')
+        const aisleX = (S.x1 + BESS.x0) / 2
+        addPowerLine([[S.x1 + 0.4, 3.1, S.cz], [aisleX, 3.4, S.cz],
+          [aisleX, 3.4, BESS.cz + 1.4], [BESS.x0 - 0.4, 3.4, BESS.cz + 1.4]], { beads: 8, sag: 0.38 }, 'solar')
       }
       if (BESS && EL) {
-        addPowerLine([
-          [BESS.x1 + 0.3, 3.3, BESS.cz],
-          [EL.x0 - 0.3, 3.5, EL.cz],
-        ], { beads: 5, sag: 0.26 }, 'chem')
+        addPowerLine([[BESS.x1 + 0.3, 3.3, BESS.cz], [EL.x0 - 0.3, 3.5, EL.cz]], { beads: 5, sag: 0.26 }, 'chem')
       }
-      // 外送：出线 → 3 座格构铁塔走廊 → 受端工业园区
-      if (EXP && parkPad) {
-        addPowerLine([
-          [EXP.x1 + 1.2, 3.9, EXP.cz],
-          [b.x1 + 7.0, 4.4, EXP.cz - 1.6],
-          [parkPad.x0 + 2.2, 5.2, parkPad.z0 + 8.5],
+      if (BESS && parkPad) {
+        const north = b.z0 + 1
+        const tower = [b.x1 + 7, 5.4, north]
+        const line = addPowerLine([
+          [BESS.cx, 3.9, BESS.z0 - 0.6], [BESS.cx, 4.8, north], tower,
+          [parkPad.x0 + 1, 5.2, parkPad.z0 + 8.5],
         ], { beads: 11, sag: 0.75, beadRadius: 0.075, radius: 0.016 }, 'export')
+        if (line) {
+          const steel = K.metal(PAL.tower, 0.42)
+          for (const z of [-0.17, 0.17]) {
+            for (let i = 0; i < 8; i++) {
+              const brace = K.box(line.fx.group, 0.035, 0.72, 0.035, steel, tower[0], 0, tower[2] + z, { r: 0 })
+              brace.rotation.z = (i % 2 ? -1 : 1) * Math.atan2(0.34, 0.64)
+              brace.position.y = 0.4 + i * 0.64
+            }
+          }
+        }
       }
     } catch (e) {
       warn(e)
@@ -706,59 +600,44 @@
       }
     }
     try {
-      if (H2 && HAB && EL && NH3 && EXP) {
-        const maxFront = Math.max(EL.z1, H2.z1, HAB.z1, NH3.z1, EXP.z1)
-        // 管廊主通道：主排工位前沿 3 m、避开 AMR 通道与前台步道
-        const zc = clampNum(maxFront + 3.0, b.z0 + 4, b.z1 - 4.4)
-        // H2 段：电解 → 储氢 → 合成
-        addPipeRack([[EL.cx, 0, zc], [HAB.cx, 0, zc]], { span: 5 })
-        // NH3 段：合成 → 储氨 → 外输
-        addPipeRack([[HAB.cx, 0, zc], [EXP.cx, 0, zc]], { span: 5 })
-        // 各工位下降支管（端点落在工位前沿 0.5 m 的净空里）
-        for (const bx of [EL, H2, HAB, NH3, EXP]) {
-          addPipeRack([[bx.cx, 0, zc], [bx.cx, 0, bx.z1 + 0.5]], { span: 5, rings: 4 })
-        }
-        // N₂ 支路：空分塔 → 合成（走 h2 与 haber 之间的净空竖向通道，支撑只在端点/中点）
-        if (ASU) {
-          const laneX = clampNum(Math.min(HAB.x0 - 1.2, H2.x1 + 1.5), ASU.x1 + 1.2, b.x1 - 3)
-          addPipeRack([
-            [ASU.x1 + 0.9, 0, ASU.z0 + 3.0],
-            [laneX, 0, ASU.z0 + 3.0],
-            [laneX, 0, zc],
-            [HAB.cx, 0, zc],
-          ], { span: 2000, rings: 12 })
-        }
+      for (const [from, to] of [[EL, H2], [H2, HAB], [ASU, HAB], [HAB, NH3], [NH3, EXP]]) {
+        if (!from || !to) continue
+        const points = from.cx === to.cx
+          ? [[from.cx, 0, from.z1 + 0.4], [to.cx, 0, to.z0 - 0.4]]
+          : [[from.x1 + 0.4, 0, from.cz], [to.x0 - 0.4, 0, to.cz]]
+        addPipeRack(points, { span: 5, rings: 4 })
       }
     } catch (e) {
       warn(e)
     }
 
     /* -------------------------------------------------------------- 7. 区域元数据 / 相机 Framing */
-    overlay.zones.wind = windPad
-    overlay.zones.solar = solarPad
-    overlay.zones.bess = bessPad
+    overlay.zones.wind = W
+    overlay.zones.solar = S
+    overlay.zones.bess = BESS
     overlay.zones.external = parkPad
     overlay.zones.hall = { x0: b.x0, x1: b.x1, z0: b.z0, z1: b.z1 }
     overlay.zones.base = { x0: base.x0, x1: base.x1, z0: base.z0, z1: base.z1 }
     overlay.counts.powerLines = overlay.powerLines.length
     overlay.counts.pipeRacks = overlay.pipeRacks.length
     overlay.counts.externalBuildings = overlay.externalBuildings.length
-    overlay.counts.decorTurbines = overlay.decor.turbines.length
-    overlay.counts.decorSolar = overlay.decor.solar.length
-    overlay.counts.decorBess = overlay.decor.bess.length
 
     try {
       const lb = world.lineBounds || b
-      const rects = [lb]
-      for (const key of ['wind', 'solar', 'bess', 'external']) if (overlay.zones[key]) rects.push(overlay.zones[key])
-      if (base) rects.push(base) // 沙盘底盘包住全部内容，连它一起框进安全区
-      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
-      for (const r of rects) {
-        if (!r) continue
-        x0 = Math.min(x0, r.x0); x1 = Math.max(x1, r.x1)
-        z0 = Math.min(z0, r.z0); z1 = Math.max(z1, r.z1)
+      // Fit the equipment, entrance, and receiving park within the HUD insets.
+      const subjects = [...Object.values(world.st).map((station) => station.g), ...root.children]
+      const cornerPts = []
+      const envelope = new T.Box3()
+      for (const subject of subjects) {
+        const box = new T.Box3().setFromObject(subject)
+        if (box.isEmpty()) continue
+        envelope.union(box)
+        for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) {
+          for (const z of [box.min.z, box.max.z]) cornerPts.push({ x, y, z })
+        }
       }
-      if (!Number.isFinite(x0)) { x0 = b.x0; x1 = b.x1; z0 = b.z0; z1 = b.z1 }
+      const { x: x0, z: z0 } = envelope.min
+      const { x: x1, z: z1 } = envelope.max
       const cam = world.look && world.look.camera
       const fov = cam && Number.isFinite(cam.fov) ? cam.fov : 22
       const az = 0.68
@@ -768,10 +647,6 @@
       // world.lineBounds 的中心（ctr），所以这里用同一个 target 做投影求解，
       // 只调 dist（app.js 只从 spec.look.camera 读 az / el / dist）。
       const target = { x: (lb.x0 + lb.x1) / 2, y: 0, z: (lb.z0 + lb.z1) / 2 + 1.5 }
-      const cornerPts = []
-      for (const y of [0, SCENE_HEIGHT]) {
-        for (const x of [x0, x1]) for (const z of [z0, z1]) cornerPts.push({ x, y, z })
-      }
       const spanW = Math.max(x1 - x0, (z1 - z0) * 1.75) * 0.66
       const legacy = spanW / (2 * Math.tan((fov * Math.PI) / 360)) * 0.98 + 6
 
@@ -794,7 +669,7 @@
         // Keep the far end visible when a tall or narrow viewport fits the
         // plant beyond the default camera range, including OrbitControls zoom.
         if (cam && typeof cam.updateProjectionMatrix === 'function') {
-          const far = f.dist * 1.6 + Math.hypot(x1 - x0, SCENE_HEIGHT, z1 - z0)
+          const far = f.dist * 1.6 + Math.hypot(x1 - x0, envelope.max.y - envelope.min.y, z1 - z0)
           if (cam.far < far) {
             cam.far = far
             cam.updateProjectionMatrix()
@@ -961,21 +836,6 @@
           bld.winMat.emissiveIntensity = 0.05 + 2.35 * windowLevel * flicker
         } catch (e) { warn(e) }
       }
-
-      // 外围补充机台：调用定制模型自己的 anim(s) 同步实时运行
-      const windOn = windMW > 0.5
-      const solarOn = solarMW > 0.2
-      const bessState = snap && typeof snap.bessState === 'string' ? snap.bessState : ''
-      const bessActive = bessState === 'charging' || bessState === 'discharging' ||
-        num(snap && snap.bessChargeMW, 0) > 0.1 || num(snap && snap.bessDischargeMW, 0) > 0.1
-      const anim = (m, state, k, n) => {
-        try {
-          m.anim({ state, p: 0.5, t, dt: step, busy: state === 'busy', k, n })
-        } catch (e) { warn(e) }
-      }
-      overlay.decor.turbines.forEach((m, k) => anim(m, windOn ? 'busy' : 'idle', k, overlay.decor.turbines.length))
-      overlay.decor.solar.forEach((m, k) => anim(m, solarOn ? 'busy' : 'idle', k, overlay.decor.solar.length))
-      overlay.decor.bess.forEach((m, k) => anim(m, bessActive ? 'busy' : 'idle', k, overlay.decor.bess.length))
 
       overlay.windowLevel = windowLevel
       overlay.t = t
