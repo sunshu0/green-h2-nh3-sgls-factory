@@ -777,6 +777,62 @@
       } catch (e) { /* 忽略：雾只是观感，失败不影响主循环 */ }
     }
 
+    // Lighting follows the simulation clock, including scenario jumps and midnight.
+    const lighting = (sun, sky, ground, background, intensity, ambient, night) => ({
+      sun: new T.Color(sun), sky: new T.Color(sky), ground: new T.Color(ground),
+      background: new T.Color(background), intensity, ambient, night,
+    })
+    const night = lighting('#9cb6ed', '#adc6ef', '#887f95', '#53637b', 0.65, 0.86, 1)
+    const dawn = lighting('#ffcf8f', '#e0e4f4', '#a89179', '#d7c6b4', 2.1, 0.76, 0)
+    const day = lighting('#fff3da', '#dfe9f5', '#a8957a', '#e8e1d4', 4, 0.68, 0)
+    const dusk = lighting('#ff9f74', '#c0c8e5', '#9a7780', '#c7988b', 1.9, 0.8, 0)
+    const moonDir = [-0.55, 0.68, -0.45]
+    const keys = [
+      [0, night, moonDir], [5.5, night, moonDir],
+      [6, dawn, [-0.94, 0.27, -0.28]], [8.5, dawn, [-0.73, 0.61, -0.3]],
+      [9, day, [-0.65, 0.72, -0.36]], [12.5, day, [0, 0.94, -0.34]],
+      [16, day, [0.65, 0.7, -0.3]], [16.5, dusk, [0.74, 0.61, -0.28]],
+      [19, dusk, [0.94, 0.24, -0.24]], [19.5, night, moonDir], [24, night, moonDir],
+    ].map(([hour, light, direction]) => ({ hour, light, dir: new T.Vector3(...direction).normalize() }))
+    const look = world.look
+    const sun = look && look.sun
+    const hemi = look && look.hemi
+    const scene = look && look.scene
+    const sunDistance = sun ? sun.position.distanceTo(sun.target.position) : 0
+    const sunDirection = new T.Vector3()
+    let lastHour
+    let nightLevel = 0
+
+    function syncLighting(hour) {
+      if (!Number.isFinite(hour)) return nightLevel
+      const h = ((hour % 24) + 24) % 24
+      if (h === lastHour) return nightLevel
+      lastHour = h
+      const right = keys.findIndex((key) => h < key.hour)
+      const a = keys[right - 1], b = keys[right]
+      const u = (h - a.hour) / (b.hour - a.hour)
+      const f = u * u * (3 - 2 * u)
+      const mix = (x, y) => x + (y - x) * f
+      if (sun) {
+        sunDirection.copy(a.dir).lerp(b.dir, f).normalize()
+        sun.position.copy(sun.target.position).addScaledVector(sunDirection, sunDistance)
+        sun.color.copy(a.light.sun).lerp(b.light.sun, f)
+        sun.intensity = mix(a.light.intensity, b.light.intensity)
+      }
+      if (hemi) {
+        hemi.color.copy(a.light.sky).lerp(b.light.sky, f)
+        hemi.groundColor.copy(a.light.ground).lerp(b.light.ground, f)
+        hemi.intensity = mix(a.light.ambient, b.light.ambient)
+      }
+      // Clean recordings keep their studio background and fog settings.
+      if (!keepFog && scene) {
+        if (scene.background && scene.background.isColor) scene.background.copy(a.light.background).lerp(b.light.background, f)
+        if (scene.fog) scene.fog.color.copy(a.light.background).lerp(b.light.background, f)
+      }
+      nightLevel = mix(a.light.night, b.light.night)
+      return nightLevel
+    }
+
     let windowLevel = num(overlay.windowLevel, 0.22)
     let t = 0
 
@@ -786,6 +842,7 @@
       if (typeof overlay.autoRefit === 'function') overlay.autoRefit()
       syncFog()
       const snap = readSnapshot()
+      const darkness = syncLighting(snap && snap.hourOfDay)
       const windMW = num(snap && snap.windMW, 0)
       const solarMW = num(snap && snap.solarMW, 0)
       const gridExportMW = num(snap && snap.gridExportMW, 0)
@@ -816,14 +873,22 @@
             color = '#7fe3c4'
           }
         }
-        try { rec.fx.update(t, ratio, color || undefined) } catch (e) { warn(e) }
+        try {
+          rec.fx.update(t, ratio, color || undefined)
+          const bead = rec.fx.beads && rec.fx.beads[0] // All beads share one material.
+          if (bead) bead.material.emissiveIntensity *= 1 + 0.55 * darkness
+        } catch (e) { warn(e) }
         rec.ratio = ratio
       }
 
       // 化工管廊指示环：随制氢 / 合成氨繁忙度流动
       const flow = clamp01(0.1 + 0.7 * Math.max(busy, chemRatio) + 0.1 * Math.sin(t * 0.8))
       for (const rec of overlay.pipeRacks) {
-        try { rec.fx.update(t, flow) } catch (e) { warn(e) }
+        try {
+          rec.fx.update(t, flow)
+          const ring = rec.fx.rings && rec.fx.rings[0] // Both pipes share one flow material.
+          if (ring) ring.material.emissiveIntensity *= 1 + 0.45 * darkness
+        } catch (e) { warn(e) }
         rec.flow = flow
       }
 
@@ -833,7 +898,7 @@
       for (const bld of overlay.externalBuildings) {
         try {
           const flicker = 0.88 + 0.12 * Math.sin(t * 1.1 + bld.seed * 1.7)
-          bld.winMat.emissiveIntensity = 0.05 + 2.35 * windowLevel * flicker
+          bld.winMat.emissiveIntensity = 0.05 + (2.35 + 0.95 * darkness) * windowLevel * flicker
         } catch (e) { warn(e) }
       }
 
